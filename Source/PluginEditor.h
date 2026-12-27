@@ -1,6 +1,5 @@
 #pragma once
-#include "PluginProcessor.h"
-#include "core/Score.h"
+#include "ui/Overlays.h"
 
 /** The whole interface, laid out on a fixed 1344 x 756 canvas and scaled by the editor. */
 class MixCheckView : public juce::Component, private juce::Timer
@@ -11,39 +10,28 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseUp (const juce::MouseEvent&) override;
-    void showDetails (int topic) { details = topic; repaint(); }
+    void showModule (int index);                 // -1 = main display, 0 clarity, 1 stereo, 2 dynamics
     void refresh() { timerCallback(); }
 
 private:
-    struct Look : juce::LookAndFeel_V4
-    {
-        Look();
-        void drawRotarySlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
-        void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool, bool) override;
-        void drawButtonText (juce::Graphics&, juce::TextButton&, bool, bool) override;
-        void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool, bool) override;
-    };
-
     void timerCallback() override;
     void paintSpectrum (juce::Graphics&);
-    void paintDetails (juce::Graphics&);
-    void setParam (const char*, float);
-    void say (const juce::String&);
-    bool flag (const char* id) const { return proc.params.getRawParameterValue (id)->load() > 0.5f; }
+    void paintMatchButton (juce::Graphics&);
 
-    Look look;
+    ui::Look look;
     MixCheckProcessor& proc;
-    mc::AnalysisResult mix, out;
+    mc::ScopeData scope;
     std::shared_ptr<const Reference> ref;
-    juce::String notice;
-    int noticeTicks = 0, details = -1;
+    int module = -1;
 
-    juce::TextButton load { "Load Reference" }, mixButton { "MIX" }, refButton { "REF" }, power { "power" },
-                     matchButton { "MATCH" }, remeasure { "Re-measure" },
-                     savePresetButton { "Save Preset" }, loadPresetButton { "Load Preset" };
-    juce::ToggleButton levelMatch { "Auto Level Match" }, matchOn { "Match on" }, loudest { "Loudest 30 s" };
-    juce::Slider knobs[6], outGain;
+    ui::IconButton load, savePreset, loadPreset, levelMatch, power, remeasure, loudest, clean;
+    ui::IconButton moduleOn[3];
+    juce::TextButton mixButton { "MIX" }, refButton { "REF" };
+    ui::TapKnob tone, loudness;
+    juce::Slider outGain;
+    std::unique_ptr<ui::ModuleOverlay> overlays[3];
     std::unique_ptr<juce::FileChooser> chooser;
+    juce::TooltipWindow tooltips { this, 500 };
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>> sliderLinks;
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>> buttonLinks;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixCheckView)
@@ -57,7 +45,7 @@ public:
     bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
     void filesDropped (const juce::StringArray&, int, int) override;
     void refresh() { view.refresh(); }
-    void showDetails (int topic) { view.showDetails (topic); }
+    void showModule (int index) { view.showModule (index); }
 
 private:
     MixCheckProcessor& proc;

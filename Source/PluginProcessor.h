@@ -1,17 +1,21 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
-#include "core/Matcher.h"
+#include "core/Chain.h"
+#include "core/Scope.h"
 
 struct Reference
 {
     juce::String name;
     mc::AnalysisResult analysis;
+    mc::ReferenceShape shape;
     juce::AudioBuffer<float> playback;   // measured section, at the host sample rate
 };
 
 class MixCheckProcessor : public juce::AudioProcessor, private juce::Thread
 {
 public:
+    static constexpr double secondsNeeded = 10.0;   // of the mix, before MATCH is allowed
+
     MixCheckProcessor();
     ~MixCheckProcessor() override;
 
@@ -36,27 +40,32 @@ public:
 
     // message thread
     void loadReference (const juce::File&);
-    void restartMeasurement() { resetRequested = true; }
-    bool match();                                   // false if either side is not measured yet
+    void restartMeasurement() { heardSeconds = 0; resetRequested = true; }
+    bool match();                                   // false until a reference and 10 s of mix
     bool isMatching() const { return matching; }
+    bool hasMatch() const { return matched; }
+    double getHeardSeconds() const { return heardSeconds; }
+    void autoDetect();                              // sets the three clarity bands from the mix
     static juce::File presetFolder();
     bool savePreset (const juce::File&);
-    bool loadPreset (const juce::File&);             // knobs, match result and reference path
+    bool loadPreset (const juce::File&);
     mc::AnalysisResult getMix() const;
-    mc::AnalysisResult getOutput() const;
+    mc::ScopeData getScope() const;
     std::shared_ptr<const Reference> getReference() const;
-    juce::String getStatus() const;
-
-    double getCpuPercent() const { return loadMeter.getLoadAsPercentage(); }
+    juce::String getError() const;
+    float getGainReduction() const { return gainReduction; }
+    float getBandGain (int i) const { return bandGain[i]; }
+    float value (const juce::String& id) const { return params.getRawParameterValue (id)->load(); }
+    void setValue (const juce::String& id, float plainValue);
 
     juce::AudioProcessorValueTreeState params;
 
 private:
     void run() override;
     void loadNow (const juce::File&);
-    void setStatus (const juce::String&);
+    void setError (const juce::String&);
     void setCorrection (const mc::Correction&);
-    float value (const char* id) const { return params.getRawParameterValue (id)->load(); }
+    mc::Settings readSettings() const;
 
     /** The last 12 seconds of audible input, used to calibrate the match. Worker thread only. */
     struct Capture
@@ -67,14 +76,18 @@ private:
         void add (const float* a, const float* b, int n)
         {
             if (l.empty()) return;
-            float peak = 0;
-            for (int i = 0; i < n; ++i) peak = juce::jmax (peak, std::abs (a[i]), std::abs (b[i]));
-            if (peak < 0.0005f) return;              // transport stopped
-            for (int i = 0; i < n; ++i)
+            for (int start = 0; start < n; start += 512)
             {
-                l[pos] = a[i]; r[pos] = b[i];
-                pos = (pos + 1) % l.size();
-                filled = juce::jmin (filled + 1, l.size());
+                const int count = juce::jmin (512, n - start);
+                float peak = 0;
+                for (int i = start; i < start + count; ++i) peak = juce::jmax (peak, std::abs (a[i]), std::abs (b[i]));
+                if (peak < 0.0005f) continue;            // transport stopped
+                for (int i = start; i < start + count; ++i)
+                {
+                    l[pos] = a[i]; r[pos] = b[i];
+                    pos = (pos + 1) % l.size();
+                    filled = juce::jmin (filled + 1, l.size());
+                }
             }
         }
         void copy (std::vector<float>& a, std::vector<float>& b) const
@@ -90,25 +103,35 @@ private:
         juce::AbstractFifo index { size };
         juce::AudioBuffer<float> data { 2, size };
         void push (const juce::AudioBuffer<float>&);
-        void drain (mc::Analyzer&, Capture*);
+        template <typename Fn> void drain (Fn fn)
+        {
+            const auto scope = index.read (index.getNumReady());
+            if (scope.blockSize1 > 0) fn (data.getReadPointer (0, scope.startIndex1), data.getReadPointer (1, scope.startIndex1), scope.blockSize1);
+            if (scope.blockSize2 > 0) fn (data.getReadPointer (0, scope.startIndex2), data.getReadPointer (1, scope.startIndex2), scope.blockSize2);
+        }
     };
 
     Fifo inFifo, outFifo;
     Capture capture;
-    mc::Analyzer mixAnalyzer, outAnalyzer;          // worker thread only
-    mc::MatchProcessor processor;                   // audio thread only
+    mc::Analyzer mixAnalyzer;                        // worker thread only
+    mc::Scope scope;                                 // worker thread only
+    mc::Chain chain;                                 // audio thread only
     mc::Correction correction, audioCorrection;
     juce::SpinLock correctionLock, refLock;
     mutable juce::CriticalSection resultLock;
-    mc::AnalysisResult mixResult, outResult;
+    mc::AnalysisResult mixResult;
+    mc::ScopeData scopeResult;
     std::shared_ptr<const Reference> reference;
     juce::File pendingFile, currentFile;
-    juce::String status;
-    std::atomic<bool> resetRequested { true }, correctionDirty { true }, reloadRef { false }, resetOutput { false }, matchRequested { false }, matching { false };
-    std::atomic<double> hostRate { 48000.0 }, mixLufsForAudio { -100.0 };
+    juce::String error;
+    std::atomic<bool> resetRequested { true }, correctionDirty { true }, reloadRef { false },
+                      matchRequested { false }, matching { false }, matched { false };
+    std::atomic<double> hostRate { 48000.0 }, mixLufsForAudio { -100.0 }, heardSeconds { 0.0 }, frameCrest { 12.0 };
+    std::atomic<float> gainReduction { 0.0f }, bandGain[mc::kDynBands] {};
+    std::vector<std::atomic<float>*> rawValues;
+    std::vector<float> appliedValues;
+    double appliedCrest = 0;
     int refPosition = 0;
-    juce::AudioProcessLoadMeasurer loadMeter;
     juce::SmoothedValue<float> outputGain { 1.0f };
-    float appliedAmounts[7] {};
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixCheckProcessor)
 };

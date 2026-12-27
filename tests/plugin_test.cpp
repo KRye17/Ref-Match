@@ -41,68 +41,78 @@ int main (int argc, char** argv)
     p.loadReference (file);
     for (int i = 0; i < 200 && p.getReference() == nullptr; ++i) juce::Thread::sleep (50);
 
-    auto mix = make (2, 0.25f, 0.85f, (int) sr * 8);
-    const auto stream = [&]
+    auto mix = make (2, 0.25f, 0.85f, (int) sr * 14);
+    for (int i = 0; i < mix.getNumSamples(); ++i)        // drum-like hits for the dynamics scope
+        if (i % 24000 < 1500)
+            for (int c = 0; c < 2; ++c) mix.addSample (c, i, 0.5f * std::exp (-(float) (i % 24000) / 300.0f) * std::sin ((float) i * 0.05f));
+
+    const auto stream = [&] (int seconds, int from = 0)
     {
         juce::MidiBuffer midi;
-        for (int pos = 0; pos + 512 <= mix.getNumSamples(); pos += 512)
+        for (int pos = from * (int) sr; pos + 512 <= (from + seconds) * (int) sr; pos += 512)
         {
             juce::AudioBuffer<float> block (2, 512);
             for (int c = 0; c < 2; ++c) block.copyFrom (c, 0, mix, c, pos, 512);
             p.processBlock (block, midi);
             if (pos % (512 * 40) == 0) juce::Thread::sleep (50);
         }
-        juce::Thread::sleep (1500);
+        juce::Thread::sleep (700);
     };
-    stream();
-    const bool matched = p.match();
+    int failures = 0;
+    const auto expect = [&failures] (const char* what, bool ok)
+    {
+        std::printf ("%s  %s\n", ok ? "PASS" : "FAIL", what);
+        if (! ok) ++failures;
+    };
+
+    expect ("reference loaded", p.getReference() != nullptr);
+    stream (8);
+    expect ("MATCH refused after 8 s of mix", ! p.match());
+    stream (4, 8);
+    expect ("MATCH allowed after 10 s", p.match());
     for (int i = 0; i < 600 && p.isMatching(); ++i) juce::Thread::sleep (100);
-    juce::Thread::sleep (200);
-    stream();
+    expect ("match finished", p.hasMatch() && ! p.isMatching());
 
-    const auto preset = dir.getChildFile ("test.refmatch");
-    preset.deleteFile();
-    p.params.getParameter ("tone")->setValueNotifyingHost (0.75f);      // 150 %
-    const bool saved = p.savePreset (preset);
-    p.params.getParameter ("tone")->setValueNotifyingHost (0.5f);
-    const bool loaded = p.loadPreset (preset);
-    const float tone = p.params.getRawParameterValue ("tone")->load();
-    std::printf ("preset saved=%d loaded=%d tone=%.0f\n", (int) saved, (int) loaded, tone);
-    if (! saved || ! loaded || std::abs (tone - 150.0f) > 1.0f) return 1;
-    p.params.getParameter ("tone")->setValueNotifyingHost (0.5f);
+    p.autoDetect();
+    expect ("auto-detect set a cut", p.value ("c1r") < -1.0f);
+    p.setValue ("glue", 60);
+    p.setValue ("punch", 40);
+    p.setValue ("width", 130);
+    p.setValue ("bypassStereo", 1);
+    stream (8);
 
+    // everything the DAW saves must come back
     juce::MemoryBlock state;
     p.getStateInformation (state);
     MixCheckProcessor restored;
     restored.setStateInformation (state.getData(), (int) state.getSize());
-    juce::MemoryBlock again;
-    restored.getStateInformation (again);
+    bool same = restored.hasMatch();
+    for (const char* id : { "c1f", "c1r", "c3q", "glue", "punch", "width", "bypassStereo", "bypassClean", "tone" })
+        same = same && std::abs (restored.value (id) - p.value (id)) < 0.05f * (1.0f + std::abs (p.value (id)) * 0.02f);
+    expect ("state round trip", same);
+    p.setValue ("bypassStereo", 0);
+
+    const auto preset = dir.getChildFile ("test.refmatch");
+    preset.deleteFile();
+    expect ("preset saved", p.savePreset (preset));
+    p.setValue ("glue", 0);
+    expect ("preset loaded", p.loadPreset (preset) && std::abs (p.value ("glue") - 60.0f) < 0.5f);
+    for (int i = 0; i < 100 && p.getReference() == nullptr; ++i) juce::Thread::sleep (50);
+    juce::Thread::sleep (500);
+    stream (3);
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (p.createEditor());
+    auto* view = dynamic_cast<MixCheckEditor*> (editor.get());
     editor->setSize (1344, 756);
-    dynamic_cast<MixCheckEditor*> (editor.get())->refresh();
-    const auto image = editor->createComponentSnapshot (editor->getLocalBounds());
+    const char* names[4] = { "main.png", "clarity.png", "stereo.png", "dynamics.png" };
+    for (int i = 0; i < 4; ++i)
     {
-        dynamic_cast<MixCheckEditor*> (editor.get())->showDetails (0);
-        const auto second = editor->createComponentSnapshot (editor->getLocalBounds());
-        const auto file2 = dir.getChildFile ("details.png");
-        file2.deleteFile();
-        juce::FileOutputStream os2 (file2);
-        juce::PNGImageFormat().writeImageToStream (second, os2);
+        view->showModule (i - 1);
+        const auto image = editor->createComponentSnapshot (editor->getLocalBounds());
+        const auto png = dir.getChildFile (names[i]);
+        png.deleteFile();
+        juce::FileOutputStream os (png);
+        juce::PNGImageFormat().writeImageToStream (image, os);
     }
-    const auto png = dir.getChildFile ("screenshot.png");
-    png.deleteFile();
-    juce::FileOutputStream os (png);
-    juce::PNGImageFormat().writeImageToStream (image, os);
-
-    const auto m = p.getMix(), o = p.getOutput();
-    const bool hasRef = p.getReference() != nullptr;
-    std::printf ("ref=%d matched=%d mix=%d out=%d\n", (int) hasRef, (int) matched, (int) m.valid, (int) o.valid);
-    if (hasRef && m.valid && o.valid)
-        for (size_t b = 0; b < 5; ++b)
-        {
-            const double r = mc::relativeBands (p.getReference()->analysis)[b];
-            std::printf ("band %d  before %6.2f  after %6.2f\n", (int) b, mc::relativeBands (m)[b] - r, mc::relativeBands (o)[b] - r);
-        }
-    return hasRef && matched && m.valid && o.valid ? 0 : 1;
+    return failures == 0 ? 0 : 1;
 }
