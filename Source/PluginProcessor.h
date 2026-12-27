@@ -8,13 +8,16 @@ struct Reference
     juce::String name;
     mc::AnalysisResult analysis;
     mc::ReferenceShape shape;
-    juce::AudioBuffer<float> playback;   // measured section, at the host sample rate
+    juce::AudioBuffer<float> playback;   // the whole file, at the host sample rate
+    std::vector<float> overview;         // peaks for the little waveform
 };
 
 class MixCheckProcessor : public juce::AudioProcessor, private juce::Thread
 {
 public:
-    static constexpr double secondsNeeded = 10.0;   // of the mix, before MATCH is allowed
+    static constexpr double secondsNeeded = 10.0;   // shortest recording MATCH can use
+    static constexpr double secondsMax = 600.0;
+    enum RecordState { idle, preparing, armed, recording, stopping };
 
     MixCheckProcessor();
     ~MixCheckProcessor() override;
@@ -40,11 +43,18 @@ public:
 
     // message thread
     void loadReference (const juce::File&);
-    void restartMeasurement() { heardSeconds = 0; resetRequested = true; }
-    bool match();                                   // false until a reference and 10 s of mix
+    void restartMeasurement() { resetRequested = true; }   // the live loudness and peak meter
+    void toggleRecord();                            // start listening to the song, or stop
+    RecordState getRecordState() const { return (RecordState) recordState.load(); }
+    double getRecordedSeconds() const { return recordedSeconds; }   // of the recording in progress
+    double getTakeSeconds() const { return takeSeconds; }           // of the finished one, 0 = none
+    bool match();                                   // false until a reference and a recording
     bool isMatching() const { return matching; }
     bool hasMatch() const { return matched; }
-    double getHeardSeconds() const { return heardSeconds; }
+    void seekReference (double proportion) { seekRequest = juce::jlimit (0.0, 1.0, proportion); }
+    void followTimeline() { followRequest = true; }
+    double getReferencePosition() const { return refProgress; }     // 0..1
+    bool isWidthGuarded() const { return widthGuarded; }
     void autoDetect();                              // sets the three clarity bands from the mix
     static juce::File presetFolder();
     bool savePreset (const juce::File&);
@@ -63,39 +73,12 @@ public:
 private:
     void run() override;
     void loadNow (const juce::File&);
+    void record (const juce::AudioBuffer<float>&, bool playing);
+    void playReference (juce::AudioBuffer<float>&, bool playing, juce::int64 timeline);
+    void finishTake (double sampleRate);
     void setError (const juce::String&);
     void setCorrection (const mc::Correction&);
     mc::Settings readSettings() const;
-
-    /** The last 12 seconds of audible input, used to calibrate the match. Worker thread only. */
-    struct Capture
-    {
-        std::vector<float> l, r;
-        size_t pos = 0, filled = 0;
-        void prepare (double sr) { l.assign ((size_t) (sr * 12), 0.0f); r = l; pos = filled = 0; }
-        void add (const float* a, const float* b, int n)
-        {
-            if (l.empty()) return;
-            for (int start = 0; start < n; start += 512)
-            {
-                const int count = juce::jmin (512, n - start);
-                float peak = 0;
-                for (int i = start; i < start + count; ++i) peak = juce::jmax (peak, std::abs (a[i]), std::abs (b[i]));
-                if (peak < 0.0005f) continue;            // transport stopped
-                for (int i = start; i < start + count; ++i)
-                {
-                    l[pos] = a[i]; r[pos] = b[i];
-                    pos = (pos + 1) % l.size();
-                    filled = juce::jmin (filled + 1, l.size());
-                }
-            }
-        }
-        void copy (std::vector<float>& a, std::vector<float>& b) const
-        {
-            const size_t start = filled < l.size() ? 0 : pos;
-            for (size_t i = 0; i < filled; ++i) { a.push_back (l[(start + i) % l.size()]); b.push_back (r[(start + i) % l.size()]); }
-        }
-    };
 
     struct Fifo
     {
@@ -111,9 +94,11 @@ private:
         }
     };
 
-    Fifo inFifo, outFifo;
-    Capture capture;
-    mc::Analyzer mixAnalyzer;                        // worker thread only
+    Fifo inFifo, outFifo, takeFifo;
+    mc::Analyzer mixAnalyzer, takeAnalyzer;          // worker thread only
+    mc::Excerpts excerpts;                           // worker thread only
+    std::vector<float> takeLeft, takeRight;          // worker thread only
+    mc::AnalysisResult takeResult;                   // guarded by resultLock
     mc::Scope scope;                                 // worker thread only
     mc::Chain chain;                                 // audio thread only
     mc::Correction correction, audioCorrection;
@@ -125,13 +110,14 @@ private:
     juce::File pendingFile, currentFile;
     juce::String error;
     std::atomic<bool> resetRequested { true }, correctionDirty { true }, reloadRef { false },
-                      matchRequested { false }, matching { false }, matched { false };
-    std::atomic<double> hostRate { 48000.0 }, mixLufsForAudio { -100.0 }, heardSeconds { 0.0 }, frameCrest { 12.0 };
+                      matchRequested { false }, matching { false }, matched { false },
+                      followRequest { false }, widthGuarded { false };
+    std::atomic<int> recordState { idle };
+    std::atomic<double> hostRate { 48000.0 }, mixLufsForAudio { -100.0 }, recordedSeconds { 0.0 }, takeSeconds { 0.0 },
+                        seekRequest { -1.0 }, refProgress { 0.0 };
     std::atomic<float> gainReduction { 0.0f }, bandGain[mc::kDynBands] {};
     std::vector<std::atomic<float>*> rawValues;
     std::vector<float> appliedValues;
-    double appliedCrest = 0;
-    int refPosition = 0;
-    juce::SmoothedValue<float> outputGain { 1.0f };
+    juce::int64 refOffset = 0, freeRun = 0;          // audio thread only
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixCheckProcessor)
 };

@@ -17,12 +17,11 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
         layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, 3 }, name, def));
     };
     number ("tone", "Tonal match", 0, 200, 1, 100);
-    number ("loudness", "Loudness match", 0, 200, 1, 100);
     toggle ("bypassTone", "Bypass Tonal", false);
-    toggle ("bypassLoudness", "Bypass Loudness", false);
     toggle ("bypassClean", "Bypass Clean", true);
     toggle ("bypassClarity", "Bypass Clarity", false);
     toggle ("bypassStereo", "Bypass Stereo", false);
+    toggle ("monoBass", "Mono below 150 Hz", false);
     toggle ("bypassDynamics", "Bypass Dynamics", false);
     const float freqs[] = { 280, 520, 3200 };
     for (int i = 0; i < mc::kDynBands; ++i)
@@ -39,7 +38,6 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     number ("outGain", "Output gain", -12, 12, 0.1f, 0);
     toggle ("matchOn", "Match on", false);
     toggle ("listenRef", "Listen to reference", false);
-    toggle ("loudest", "Loudest 30 s of reference", true);
     toggle ("levelMatch", "Auto level match", true);
     toggle ("power", "Power", true);
     return layout;
@@ -75,12 +73,12 @@ void MixCheckProcessor::prepareToPlay (double sampleRate, int)
         hostRate = sampleRate;
         restartMeasurement();
         reloadRef = true;          // playback buffer must be resampled
+        recordState = idle;
     }
     chain.prepare (sampleRate);
     setLatencySamples (chain.latency());
-    outputGain.reset (sampleRate, 0.02);
     std::fill (appliedValues.begin(), appliedValues.end(), -1.0e9f);
-    refPosition = 0;
+    refOffset = freeRun = 0;
 }
 
 mc::Settings MixCheckProcessor::readSettings() const
@@ -91,18 +89,19 @@ mc::Settings MixCheckProcessor::readSettings() const
     if (! powered) return s;
     const bool on = value ("matchOn") > 0.5f;
     s.tone = on && value ("bypassTone") < 0.5f ? value ("tone") / 100.0 : 0.0;
-    s.loudness = on && value ("bypassLoudness") < 0.5f ? value ("loudness") / 100.0 : 0.0;
     s.clean = value ("bypassClean") < 0.5f;
     s.clarity = value ("bypassClarity") < 0.5f;
     static const char* ids[mc::kDynBands][4] = { { "c1f", "c1r", "c1s", "c1q" }, { "c2f", "c2r", "c2s", "c2q" }, { "c3f", "c3r", "c3s", "c3q" } };
     for (int i = 0; i < mc::kDynBands; ++i)
         s.band[(size_t) i] = { params.getRawParameterValue (ids[i][0])->load(), params.getRawParameterValue (ids[i][1])->load(),
                                params.getRawParameterValue (ids[i][2])->load(), params.getRawParameterValue (ids[i][3])->load() };
-    s.width = value ("bypassStereo") < 0.5f ? value ("width") / 100.0 : 1.0;
+    const bool stereo = value ("bypassStereo") < 0.5f;
+    s.width = stereo ? value ("width") / 100.0 : 1.0;
+    s.monoBass = stereo && value ("monoBass") > 0.5f;
+    s.outputDb = value ("outGain");
     const bool dynamics = value ("bypassDynamics") < 0.5f;
     s.glue = dynamics ? value ("glue") / 100.0 : 0.0;
     s.punch = dynamics ? value ("punch") / 100.0 : 0.0;
-    s.frameCrestDb = frameCrest.load();
     return s;
 }
 
@@ -121,28 +120,18 @@ void MixCheckProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 {
     juce::ScopedNoDenormals noDenormals;
     if (buffer.getNumChannels() < 2) return;
-    inFifo.push (buffer);                     // always measure the untouched mix
 
-    const bool powered = value ("power") > 0.5f;
-    if (powered && value ("listenRef") > 0.5f)
-    {
-        const juce::SpinLock::ScopedTryLockType lock (refLock);
-        if (lock.isLocked() && reference != nullptr && reference->playback.getNumSamples() > 0)
+    bool playing = true;                      // without a transport (standalone) time just runs
+    juce::int64 timeline = freeRun;
+    if (auto* head = getPlayHead())
+        if (const auto position = head->getPosition())
         {
-            const auto mixLufs = mixLufsForAudio.load();
-            const float gain = value ("levelMatch") > 0.5f && mixLufs > -70.0 ? juce::Decibels::decibelsToGain ((float) juce::jlimit (-24.0, 6.0, mixLufs - reference->analysis.lufs)) : 1.0f;
-            const int len = reference->playback.getNumSamples();
-            for (int i = 0; i < buffer.getNumSamples(); ++i)
-            {
-                if (refPosition >= len) refPosition = 0;
-                for (int c = 0; c < 2; ++c)
-                    buffer.setSample (c, i, gain * reference->playback.getSample (c, refPosition));
-                ++refPosition;
-            }
-            return;
+            playing = position->getIsPlaying() || position->getIsRecording();
+            if (const auto samples = position->getTimeInSamples()) timeline = *samples;
         }
-    }
-    else refPosition = 0;
+
+    inFifo.push (buffer);                     // always measure the untouched mix
+    record (buffer, playing);
 
     bool changed = false;
     if (correctionDirty.load())
@@ -155,27 +144,102 @@ void MixCheckProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         const float now = rawValues[i]->load();
         if (! juce::exactlyEqual (now, appliedValues[i])) { appliedValues[i] = now; changed = true; }
     }
-    if (! juce::exactlyEqual (appliedCrest, frameCrest.load())) { appliedCrest = frameCrest.load(); changed = true; }
     if (changed) chain.set (readSettings());
 
     chain.process (buffer.getWritePointer (0), buffer.getWritePointer (1), buffer.getNumSamples());
     gainReduction = (float) chain.gainReductionDb();
+    widthGuarded = chain.widthGuarded();
     for (int i = 0; i < mc::kDynBands; ++i) bandGain[i] = (float) chain.bandGainDb (i);
-
-    outputGain.setTargetValue (value ("power") > 0.5f ? juce::Decibels::decibelsToGain (value ("outGain")) : 1.0f);
-    outputGain.applyGain (buffer, buffer.getNumSamples());
     outFifo.push (buffer);
+
+    playReference (buffer, playing, timeline);
+    freeRun += buffer.getNumSamples();
+}
+
+/** Recording starts when the song plays and ends by itself when the transport stops. */
+void MixCheckProcessor::record (const juce::AudioBuffer<float>& buffer, bool playing)
+{
+    int state = recordState.load();
+    if (state == armed && playing && recordState.compare_exchange_strong (state, recording)) state = recording;
+    if (state != recording) return;
+    if (playing) takeFifo.push (buffer);
+    else recordState.compare_exchange_strong (state, stopping);
+}
+
+/** The reference follows the project timeline, so it starts, stops and jumps with the song. */
+void MixCheckProcessor::playReference (juce::AudioBuffer<float>& buffer, bool playing, juce::int64 timeline)
+{
+    const juce::SpinLock::ScopedTryLockType lock (refLock);
+    if (! lock.isLocked() || reference == nullptr) return;
+    const juce::int64 length = reference->playback.getNumSamples();
+    if (length <= 0) return;
+
+    if (followRequest.exchange (false)) refOffset = 0;
+    const double seek = seekRequest.load();
+    juce::int64 position = timeline + refOffset - getLatencySamples();
+    if (seek >= 0)
+    {
+        position = (juce::int64) (seek * (double) length);
+        if (playing)                          // while stopped the jump waits for Play
+        {
+            refOffset = position - timeline + getLatencySamples();
+            seekRequest = -1.0;
+        }
+    }
+    refProgress = juce::jlimit (0.0, 1.0, (double) position / (double) length);
+
+    if (value ("power") < 0.5f || value ("listenRef") < 0.5f) return;
+    buffer.clear();
+    if (! playing) return;
+
+    float gain = 1.0f;
+    const double mixLufs = mixLufsForAudio.load();
+    if (value ("levelMatch") > 0.5f && mixLufs > -70.0)
+    {
+        const double headroom = juce::jmax (0.0, -1.0 - reference->analysis.truePeakDb);
+        gain = juce::Decibels::decibelsToGain ((float) juce::jlimit (-24.0, headroom, mixLufs - reference->analysis.lufs));
+    }
+    for (int i = 0; i < buffer.getNumSamples(); ++i)
+    {
+        const auto at = position + i;
+        if (at < 0 || at >= length) continue;
+        for (int c = 0; c < 2; ++c)
+            buffer.setSample (c, i, gain * reference->playback.getSample (c, (int) at));
+    }
+}
+
+void MixCheckProcessor::toggleRecord()
+{
+    int state = recordState.load();
+    if (state == idle) { recordedSeconds = 0; recordState = preparing; notify(); }
+    else if (state == recording) recordState.compare_exchange_strong (state, stopping);
+    else if (state != stopping) recordState = idle;
+}
+
+void MixCheckProcessor::finishTake (double sampleRate)
+{
+    auto result = takeAnalyzer.result();
+    if (result.valid && result.seconds >= secondsNeeded)
+    {
+        excerpts.copy (takeLeft, takeRight);
+        takeSeconds = result.seconds;
+        const juce::ScopedLock sl (resultLock);
+        takeResult = std::move (result);
+        error.clear();
+    }
+    else setError (th ("อัดสั้นหรือเบาเกินไป ต้องมีเสียงอย่างน้อย 10 วินาที"));
+    excerpts.prepare (sampleRate);          // frees the memory
+    recordState = idle;
 }
 
 void MixCheckProcessor::run()
 {
-    double analyserRate = 0;
+    double analyserRate = 48000;
+    double recordRate = 48000;
+    juce::int64 recordedSamples = 0;
     int ticks = 0;
-    bool wasLoudest = true;
     while (! threadShouldExit())
     {
-        const bool loudestNow = value ("loudest") > 0.5f;
-        if (loudestNow != wasLoudest) { wasLoudest = loudestNow; reloadRef = true; }
         juce::File toLoad;
         {
             const juce::ScopedLock sl (resultLock);
@@ -187,31 +251,51 @@ void MixCheckProcessor::run()
 
         if (resetRequested.exchange (false))
         {
-            if (std::abs (analyserRate - hostRate.load()) > 1.0)
-            {
-                analyserRate = hostRate.load();
-                mixAnalyzer.prepare (analyserRate);
-            }
-            mixAnalyzer.reset();
-            capture.prepare (analyserRate);
+            analyserRate = hostRate.load();
+            mixAnalyzer.prepare (analyserRate);
             scope.prepare (analyserRate);
             mixLufsForAudio = -100.0;
-            heardSeconds = 0;
             const juce::ScopedLock sl (resultLock);
             mixResult = {};
         }
 
-        inFifo.drain ([this] (const float* l, const float* r, int n) { mixAnalyzer.process (l, r, n); capture.add (l, r, n); });
+        if (recordState.load() == preparing)
+        {
+            recordRate = hostRate.load();
+            takeAnalyzer.prepare (recordRate);
+            excerpts.prepare (recordRate);
+            takeFifo.drain ([] (const float*, const float*, int) {});
+            recordedSamples = 0;
+            int expected = preparing;
+            recordState.compare_exchange_strong (expected, armed);
+        }
+
+        // read the state before draining, so nothing pushed before a stop is lost
+        const int state = recordState.load();
+        if (state == recording || state == stopping)
+        {
+            takeFifo.drain ([&] (const float* l, const float* r, int n)
+            {
+                takeAnalyzer.process (l, r, n);
+                excerpts.add (l, r, n);
+                recordedSamples += n;
+            });
+            recordedSeconds = (double) recordedSamples / recordRate;
+            if (state == stopping) finishTake (recordRate);
+            else if (recordedSeconds.load() >= secondsMax) recordState = stopping;
+        }
+
+        inFifo.drain ([this] (const float* l, const float* r, int n) { mixAnalyzer.process (l, r, n); });
         outFifo.drain ([this] (const float* l, const float* r, int n) { scope.process (l, r, n); });
-        heardSeconds = (double) capture.filled / analyserRate;
 
         if (matchRequested.exchange (false))
         {
-            if (const auto ref = getReference())
+            const auto ref = getReference();
+            if (ref != nullptr && ! takeLeft.empty())
             {
-                std::vector<float> l, r;
-                capture.copy (l, r);
-                setCorrection (mc::calibrate (l, r, analyserRate, ref->analysis));
+                mc::AnalysisResult whole;
+                { const juce::ScopedLock sl (resultLock); whole = takeResult; }
+                setCorrection (mc::calibrate (takeLeft, takeRight, whole.sampleRate, ref->analysis, &whole));
                 matched = true;
             }
             matching = false;
@@ -225,9 +309,10 @@ void MixCheckProcessor::run()
         {
             ticks = 0;
             auto in = mixAnalyzer.result();
-            mixLufsForAudio = in.lufs;
             const juce::ScopedLock sl (resultLock);
             if (! resetRequested.load()) mixResult = std::move (in);
+            const auto& best = takeResult.valid ? takeResult : mixResult;
+            mixLufsForAudio = best.valid ? best.lufs : -100.0;
         }
         wait (40);
     }
@@ -261,26 +346,7 @@ void MixCheckProcessor::loadNow (const juce::File& file)
     }
     if (reader->numChannels == 1) audio.copyFrom (1, 0, audio, 0, 0, length);
 
-    // choose the loudest 30 seconds (usually the chorus), or the whole file
-    int start = 0, count = length;
-    const int second = (int) rate, window = 30;
-    if (value ("loudest") > 0.5f && length > second * window)
-    {
-        std::vector<double> energy;
-        for (int s = 0; s + second <= length; s += second)
-        {
-            const double l = audio.getRMSLevel (0, s, second), r = audio.getRMSLevel (1, s, second);
-            energy.push_back (l * l + r * r);
-        }
-        double sum = 0, best = -1;
-        for (int i = 0; i < (int) energy.size(); ++i)
-        {
-            sum += energy[(size_t) i];
-            if (i >= window) sum -= energy[(size_t) (i - window)];
-            if (i >= window - 1 && sum > best) { best = sum; start = (i - window + 1) * second; }
-        }
-        count = second * window;
-    }
+    const int start = 0, count = length;          // the whole file
 
     mc::Analyzer analyzer;
     analyzer.prepare (rate);
@@ -306,7 +372,12 @@ void MixCheckProcessor::loadNow (const juce::File& file)
         interpolator.process (ratio, audio.getReadPointer (c, start), ref->playback.getWritePointer (c), ref->playback.getNumSamples(), count, 0);
     }
 
-    frameCrest = ref->analysis.crestDb;
+    ref->overview.assign (420, 0.0f);
+    for (int i = 0; i < 420; ++i)
+    {
+        const int from = (int) ((juce::int64) count * i / 420), to = (int) ((juce::int64) count * (i + 1) / 420);
+        ref->overview[(size_t) i] = to > from ? audio.getMagnitude (from, to - from) : 0.0f;
+    }
     std::shared_ptr<const Reference> old;
     {
         const juce::SpinLock::ScopedLockType lock (refLock);
@@ -320,8 +391,7 @@ void MixCheckProcessor::loadNow (const juce::File& file)
 
 bool MixCheckProcessor::match()
 {
-    const auto ref = getReference();
-    if (ref == nullptr || matching || heardSeconds.load() < secondsNeeded) return false;
+    if (getReference() == nullptr || matching || takeSeconds.load() < secondsNeeded || recordState.load() != idle) return false;
     matching = true;
     matchRequested = true;
     setValue ("matchOn", 1.0f);
@@ -341,7 +411,9 @@ void MixCheckProcessor::setValue (const juce::String& id, float plainValue)
 
 void MixCheckProcessor::autoDetect()
 {
-    const auto mix = getMix();
+    mc::AnalysisResult mix;
+    { const juce::ScopedLock sl (resultLock); mix = takeResult; }
+    if (! mix.valid) mix = getMix();
     if (! mix.valid) return;
     const auto found = mc::findTrouble (mix.spectrum, mix.sampleRate);
     for (int i = 0; i < mc::kDynBands; ++i)

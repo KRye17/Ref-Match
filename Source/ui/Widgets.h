@@ -1,5 +1,6 @@
 #pragma once
 #include "../PluginProcessor.h"
+#include <BinaryData.h>
 
 namespace ui
 {
@@ -36,20 +37,33 @@ inline juce::File themeFile()
 {
     return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("E-Ruler").getChildFile ("theme.txt");
 }
-inline int loadTheme() { return themeFile().existsAsFile() ? juce::jlimit (0, kThemes - 1, themeFile().loadFileAsString().getIntValue()) : 1; }
+inline int loadTheme() { return themeFile().existsAsFile() ? juce::jlimit (0, kThemes - 1, themeFile().loadFileAsString().getIntValue()) : 0; }
 inline void saveTheme (int index)
 {
     if (themeFile().getParentDirectory().createDirectory().wasOk()) themeFile().replaceWithText (juce::String (index));
 }
 
-inline juce::Font font (float h, bool bold = false)
+// rounded, bold fonts carried inside the plugin: Nunito for Latin, Mitr for text with Thai in it
+inline bool hasThai (const juce::String& s)
 {
-    return juce::Font (juce::FontOptions (h, bold ? juce::Font::bold : juce::Font::plain));
+    for (auto c = s.getCharPointer(); ! c.isEmpty(); ++c)
+        if (*c >= 0x0e00 && *c <= 0x0e7f) return true;
+    return false;
+}
+inline juce::Typeface::Ptr typeface (bool thai)
+{
+    static const auto latin = juce::Typeface::createSystemTypefaceFor (BinaryData::NunitoExtraBold_ttf, BinaryData::NunitoExtraBold_ttfSize);
+    static const auto other = juce::Typeface::createSystemTypefaceFor (BinaryData::MitrSemiBold_ttf, BinaryData::MitrSemiBold_ttfSize);
+    return thai ? other : latin;
+}
+inline juce::Font font (float h, bool thai = false)
+{
+    return juce::Font (juce::FontOptions (typeface (thai)).withHeight (thai ? h * 1.15f : h));
 }
 inline void write (juce::Graphics& g, const juce::String& s, juce::Rectangle<int> area, float size, juce::Colour c,
-                   bool bold = false, juce::Justification j = juce::Justification::centred)
+                   bool = false, juce::Justification j = juce::Justification::centred)
 {
-    g.setFont (font (size, bold));
+    g.setFont (font (size, hasThai (s)));
     g.setColour (c);
     g.drawFittedText (s, area, j, 1, 0.8f);
 }
@@ -168,5 +182,8 @@ struct Look : juce::LookAndFeel_V4
     Look();
     void applyColours();
     void drawRotarySlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
+    juce::Typeface::Ptr getTypefaceForFont (const juce::Font&) override { return typeface (false); }
+    juce::Rectangle<int> getTooltipBounds (const juce::String&, juce::Point<int>, juce::Rectangle<int>) override;
+    void drawTooltip (juce::Graphics&, const juce::String&, int, int) override;
 };
 }

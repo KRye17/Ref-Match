@@ -9,15 +9,39 @@ const juce::Rectangle<int> graphCard (28, 112, 1288, 408);
 juce::Rectangle<int> knobCard (int i) { return { 28 + i * 284, 536, 268, 196 }; }
 juce::Rectangle<int> moduleTile (int i) { return { 884, 536 + i * 68, 432, 60 }; }
 const juce::Rectangle<int> matchArea (1156, 126, 140, 42);
+const juce::Rectangle<int> recordArea (980, 126, 160, 42);
+const juce::Rectangle<int> stripArea (112, 124, 850, 46);
+juce::String clockText (double seconds)
+{
+    const int s = juce::jmax (0, (int) seconds);
+    return juce::String (s / 60) + ":" + juce::String (s % 60).paddedLeft ('0', 2);
+}
 }
 
 //==============================================================================
-ui::Look::Look()
+ui::Look::Look() { applyColours(); }
+
+static juce::TextLayout tooltipLayout (const juce::String& text)
 {
-   #if JUCE_WINDOWS
-    setDefaultSansSerifTypefaceName ("Segoe UI");
-   #endif
-    applyColours();
+    juce::AttributedString s;
+    s.setJustification (juce::Justification::centred);
+    s.append (text, ui::font (15, ui::hasThai (text)), ui::onInk);
+    juce::TextLayout layout;
+    layout.createLayoutWithBalancedLineLengths (s, 420.0f);
+    return layout;
+}
+juce::Rectangle<int> ui::Look::getTooltipBounds (const juce::String& text, juce::Point<int> at, juce::Rectangle<int> parent)
+{
+    const auto layout = tooltipLayout (text);
+    const int w = (int) layout.getWidth() + 22, h = (int) layout.getHeight() + 12;
+    return juce::Rectangle<int> (at.x > parent.getCentreX() ? at.x - (w + 12) : at.x + 24,
+                                 at.y > parent.getCentreY() ? at.y - (h + 6) : at.y + 6, w, h).constrainedWithin (parent);
+}
+void ui::Look::drawTooltip (juce::Graphics& g, const juce::String& text, int w, int h)
+{
+    g.setColour (ui::ink);
+    g.fillRoundedRectangle (0, 0, (float) w, (float) h, 8);
+    tooltipLayout (text).draw (g, { 0, 0, (float) w, (float) h });
 }
 
 void ui::Look::applyColours()
@@ -81,7 +105,7 @@ void ui::Look::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, 
     if (big)
     {
         if (off) drawIcon (g, Icon::power, dial.withSizeKeepingCentre (34, 34), grey);
-        else     write (g, juce::String (juce::roundToInt (s.getValue())) + "%", dial.toNearestInt(), 26, ink, true);
+        else     write (g, juce::String (juce::roundToInt (s.getValue())) + "%", dial.toNearestInt(), 30, ink, true);
         return;
     }
     g.setColour (ink);
@@ -96,8 +120,6 @@ MixCheckView::MixCheckView (MixCheckProcessor& p)
       loadPreset (Icon::load, th ("โหลดพรีเซ็ต")),
       levelMatch (Icon::level, th ("ฟัง Ref ที่ความดังเท่าเพลงคุณ")),
       power (Icon::power, th ("เปิด/ปิดปลั๊กอิน"), false),
-      remeasure (Icon::redo, th ("วัดเพลงใหม่")),
-      loudest (Icon::seconds, th ("ใช้เฉพาะท่อนดังสุด 30 วินาทีของ Ref")),
       clean (Icon::clean, th ("Clean: ตัดเสียงต่ำกว่า 20Hz และ DC"), true),
       moduleOn { { Icon::power, "Clarity on/off", true }, { Icon::power, "Stereo on/off", true }, { Icon::power, "Dynamics on/off", true } }
 {
@@ -115,9 +137,9 @@ MixCheckView::MixCheckView (MixCheckProcessor& p)
         sendLookAndFeelChange();
         repaint();
     };
-    for (auto* b : { &levelMatch, &power, &loudest, &clean, &moduleOn[0], &moduleOn[1], &moduleOn[2] })
+    for (auto* b : { &levelMatch, &power, &clean, &moduleOn[0], &moduleOn[1], &moduleOn[2] })
         b->setClickingTogglesState (true);
-    for (auto* b : std::initializer_list<juce::Component*> { &load, &savePreset, &loadPreset, &levelMatch, &power, &remeasure, &loudest,
+    for (auto* b : std::initializer_list<juce::Component*> { &load, &savePreset, &loadPreset, &levelMatch, &power,
                                                              &clean, &moduleOn[0], &moduleOn[1], &moduleOn[2], &mixButton, &refButton })
         addAndMakeVisible (b);
 
@@ -144,7 +166,6 @@ MixCheckView::MixCheckView (MixCheckProcessor& p)
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                               [this] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) proc.loadPreset (fc.getResult()); });
     };
-    remeasure.onClick = [this] { proc.restartMeasurement(); };
     mixButton.onClick = [this] { proc.setValue ("listenRef", 0.0f); refresh(); };
     refButton.onClick = [this] { proc.setValue ("listenRef", 1.0f); refresh(); };
 
@@ -154,32 +175,23 @@ MixCheckView::MixCheckView (MixCheckProcessor& p)
     };
     button ("levelMatch", levelMatch);
     button ("power", power);
-    button ("loudest", loudest);
     button ("bypassClean", clean);
     button ("bypassClarity", moduleOn[0]);
     button ("bypassStereo", moduleOn[1]);
     button ("bypassDynamics", moduleOn[2]);
 
-    const std::pair<ui::TapKnob*, std::pair<const char*, const char*>> knobs[] = { { &tone, { "tone", "bypassTone" } },
-                                                                                   { &loudness, { "loudness", "bypassLoudness" } } };
-    for (const auto& k : knobs)
-    {
-        auto& knob = *k.first;
-        knob.setName ("main");
-        knob.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        knob.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-        knob.setTooltip (th ("ลากเพื่อปรับ (100% = ตาม Ref) คลิกเพื่อเปิด/ปิด"));
-        addAndMakeVisible (knob);
-        sliderLinks.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.params, k.second.first, knob));
-        knob.setDoubleClickReturnValue (false, 0);
-        const char* bypass = k.second.second;
-        knob.onTap = [this, bypass] { proc.setValue (bypass, proc.value (bypass) > 0.5f ? 0.0f : 1.0f); refresh(); };
-    }
+    tone.setName ("main");
+    tone.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    tone.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+    tone.setTooltip (th ("ลากเพื่อปรับ (100% = ตาม Ref) คลิกเพื่อเปิด/ปิด"));
+    addAndMakeVisible (tone);
+    sliderLinks.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.params, "tone", tone));
+    tone.setDoubleClickReturnValue (false, 0);
+    tone.onTap = [this] { proc.setValue ("bypassTone", proc.value ("bypassTone") > 0.5f ? 0.0f : 1.0f); refresh(); };
 
     outGain.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     outGain.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-    outGain.setPopupDisplayEnabled (true, false, nullptr);
-    outGain.setTextValueSuffix (" dB");
+    outGain.setTooltip (th ("ความดังขาออก (ดับเบิลคลิก = กลับ 0)"));
     addAndMakeVisible (outGain);
     sliderLinks.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.params, "outGain", outGain));
     outGain.setDoubleClickReturnValue (true, 0.0);
@@ -218,10 +230,7 @@ void MixCheckView::resized()
     refButton.setBounds (1108, 30, 70, 32);
     outGain.setBounds (1200, 20, 52, 52);
     power.setBounds (1276, 26, 40, 40);
-    loudest.setBounds (1046, 128, 38, 38);
-    remeasure.setBounds (1098, 128, 38, 38);
     tone.setBounds (knobCard (0).getCentreX() - 70, 542, 140, 140);
-    loudness.setBounds (knobCard (1).getCentreX() - 70, 542, 140, 140);
     clean.setBounds (knobCard (2).getCentreX() - 48, 564, 96, 96);
     for (int i = 0; i < 3; ++i)
     {
@@ -232,11 +241,27 @@ void MixCheckView::resized()
 
 void MixCheckView::mouseUp (const juce::MouseEvent& e)
 {
+    const auto at = e.getPosition();
     for (int i = 0; i < 3; ++i)
-        if (moduleTile (i).contains (e.getPosition()))
+        if (moduleTile (i).contains (at))
             showModule (module == i ? -1 : i);
-    if (module < 0 && matchArea.contains (e.getPosition()) && proc.match())
-        repaint();
+    if (knobCard (1).contains (at))
+        proc.restartMeasurement();
+    if (module >= 0) return;
+    if (matchArea.contains (at) && proc.match()) repaint();
+    if (recordArea.contains (at)) { proc.toggleRecord(); repaint(); }
+}
+
+void MixCheckView::mouseDown (const juce::MouseEvent& e)
+{
+    if (module < 0 && ref != nullptr && stripArea.contains (e.getPosition()))
+        proc.seekReference ((double) (e.x - stripArea.getX()) / stripArea.getWidth());
+}
+
+void MixCheckView::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (module < 0 && stripArea.contains (e.getPosition()))
+        proc.followTimeline();
 }
 
 void MixCheckView::timerCallback()
@@ -247,23 +272,18 @@ void MixCheckView::timerCallback()
     mixButton.setToggleState (! listening, juce::dontSendNotification);
     refButton.setToggleState (listening, juce::dontSendNotification);
     tone.getProperties().set ("off", proc.value ("bypassTone") > 0.5f);
-    loudness.getProperties().set ("off", proc.value ("bypassLoudness") > 0.5f);
-    for (auto* k : { &tone, &loudness })
-    {
-        k->setAlpha (proc.hasMatch() ? 1.0f : 0.5f);      // nothing to apply before MATCH
-        k->repaint();
-    }
-    const bool main = module < 0;
-    loudest.setVisible (main);
-    remeasure.setVisible (main);
-    if (! main) overlays[module]->update (scope, ref);
+    tone.setAlpha (proc.hasMatch() ? 1.0f : 0.5f);        // nothing to apply before MATCH
+    tone.repaint();
+    mix = proc.getMix();
+    if (module >= 0) overlays[module]->update (scope, ref);
     repaint();
 }
 
 void MixCheckView::paint (juce::Graphics& g)
 {
     g.fillAll (bg);
-    write (g, "-RULER", { 74, 26, 134, 40 }, 30, ink, true, juce::Justification::centredLeft);
+    write (g, "-RULER", { 74, 22, 134, 36 }, 32, ink, true, juce::Justification::centredLeft);
+    write (g, "By KRye17", { 80, 55, 120, 16 }, 13, grey.withAlpha (0.8f), true, juce::Justification::centredLeft);
     if (ref != nullptr)
     {
         g.setColour (pill);
@@ -282,14 +302,17 @@ void MixCheckView::paint (juce::Graphics& g)
         drawCard (g, graphCard.toFloat(), 14);
         paintSpectrum (g);
         paintMatchButton (g);
+        paintRecordButton (g);
+        paintStrip (g);
     }
 
     const char* names[3] = { "TONAL", "LOUDNESS", "CLEAN" };
     for (int i = 0; i < 3; ++i)
     {
         drawCard (g, knobCard (i).toFloat(), 14);
-        write (g, names[i], knobCard (i).withTop (688).withHeight (26), 16, ink, true);
+        write (g, names[i], knobCard (i).withTop (688).withHeight (26), 17, ink, true);
     }
+    paintMeter (g);
     const char* modules[3] = { "CLARITY", "STEREO", "DYNAMICS" };
     const Icon icons[3] = { Icon::clarity, Icon::stereo, Icon::dynamics };
     for (int i = 0; i < 3; ++i)
@@ -309,28 +332,90 @@ void MixCheckView::paint (juce::Graphics& g)
 void MixCheckView::paintMatchButton (juce::Graphics& g)
 {
     const auto r = matchArea.toFloat();
-    const double progress = juce::jlimit (0.0, 1.0, proc.getHeardSeconds() / MixCheckProcessor::secondsNeeded);
-    const bool ready = progress >= 1.0 && ref != nullptr && ! proc.isMatching();
-    juce::Path shape;
-    shape.addRoundedRectangle (r, r.getHeight() / 2);
-    g.setColour (ready ? face : track);
-    g.fillPath (shape);
-    if (! ready)                  // fills up while the plugin listens for 10 seconds
+    const bool ready = ref != nullptr && proc.getTakeSeconds() > 0 && proc.getRecordState() == MixCheckProcessor::idle && ! proc.isMatching();
+    g.setColour (ready ? coral : track);
+    g.fillRoundedRectangle (r, r.getHeight() / 2);
+    const juce::String dot = juce::String::charToString (0x2022);
+    write (g, proc.isMatching() ? dot + dot + dot : juce::String ("MATCH"), matchArea, 19,
+           ready ? juce::Colour (0xff17181b) : grey, true);
+}
+
+void MixCheckView::paintRecordButton (juce::Graphics& g)
+{
+    const auto r = recordArea.toFloat();
+    const auto state = proc.getRecordState();
+    const bool running = state == MixCheckProcessor::recording || state == MixCheckProcessor::stopping;
+    const bool waiting = state == MixCheckProcessor::armed || state == MixCheckProcessor::preparing;
+    g.setColour (face);
+    g.fillRoundedRectangle (r, r.getHeight() / 2);
+    g.setColour (running ? warn : border);
+    g.drawRoundedRectangle (r, r.getHeight() / 2, running ? 2.5f : 1.2f);
+
+    const juce::Rectangle<float> dot (r.getX() + 16, r.getCentreY() - 8, 16, 16);
+    g.setColour (warn.withAlpha (waiting && juce::Time::getMillisecondCounter() / 500 % 2 == 0 ? 0.35f : 1.0f));
+    if (running) g.fillRoundedRectangle (dot, 3);              // press to stop
+    else         g.fillEllipse (dot);
+
+    const double take = proc.getTakeSeconds();
+    const juce::String label = running ? clockText (proc.getRecordedSeconds())
+                             : waiting ? th ("กด Play")
+                             : take > 0 ? th ("อัดใหม่ ") + clockText (take)
+                                        : th ("อัดเพลง");
+    write (g, label, recordArea.withTrimmedLeft (38).withTrimmedRight (10), 16, ink, true);
+}
+
+/** The reference as a small waveform: click to jump, double-click to follow the timeline again. */
+void MixCheckView::paintStrip (juce::Graphics& g)
+{
+    if (ref == nullptr || ref->overview.empty()) return;
+    const auto r = stripArea.toFloat();
+    g.setColour (pill);
+    g.fillRoundedRectangle (r, 8);
+    const float position = (float) proc.getReferencePosition();
+    const float step = (r.getWidth() - 8) / (float) ref->overview.size();
+    for (size_t i = 0; i < ref->overview.size(); ++i)
     {
-        juce::Graphics::ScopedSaveState clip (g);
-        g.reduceClipRegion (shape);
-        g.setColour (grey.withAlpha (0.45f));
-        g.fillRect (r.withWidth (r.getWidth() * (float) progress));
+        const float h = juce::jmax (1.5f, juce::jmin (1.0f, ref->overview[i]) * (r.getHeight() - 8));
+        const float x = r.getX() + 4 + (float) i * step;
+        g.setColour (coral.withAlpha ((float) i / (float) ref->overview.size() < position ? 1.0f : 0.45f));
+        g.fillRect (x, r.getCentreY() - h / 2, juce::jmax (1.0f, step - 0.6f), h);
     }
-    juce::String label = "MATCH";
-    if (proc.isMatching()) label = juce::String::charToString (0x2022) + juce::String::charToString (0x2022) + juce::String::charToString (0x2022);
-    else if (progress > 0 && progress < 1) label = juce::String ((int) std::ceil (MixCheckProcessor::secondsNeeded * (1 - progress))) + "s";
-    if (ready)
+    g.setColour (ink);
+    g.fillRect (r.getX() + 4 + position * (r.getWidth() - 8), r.getY() + 3, 2.0f, r.getHeight() - 6);
+}
+
+/** Loudness of your song next to the reference. It only reads; the sound is not touched. */
+void MixCheckView::paintMeter (juce::Graphics& g)
+{
+    const auto card = knobCard (1);
+    const bool haveMix = mix.valid && mix.lufs > -70.0, haveRef = ref != nullptr;
+    const auto row = [&] (int y, const juce::String& name, bool have, double lufs, juce::Colour colour)
     {
-        g.setColour (coral);
-        g.strokePath (shape, juce::PathStrokeType (2.0f));
-    }
-    write (g, label, matchArea, 17, ink, true);
+        write (g, name, { card.getX() + 16, y, 40, 22 }, 14, grey, true, juce::Justification::centredLeft);
+        const juce::Rectangle<float> bar ((float) card.getX() + 58, (float) y + 6, 130, 10);
+        g.setColour (track);
+        g.fillRoundedRectangle (bar, 5);
+        if (have)
+        {
+            g.setColour (colour);
+            g.fillRoundedRectangle (bar.withWidth (juce::jlimit (6.0f, bar.getWidth(), (float) (lufs + 30.0) / 25.0f * bar.getWidth())), 5);
+        }
+        write (g, have ? juce::String (lufs, 1) : juce::String ("--"), { card.getX() + 194, y, 58, 22 }, 16, ink, true, juce::Justification::centredRight);
+    };
+    row (card.getY() + 16, "MIX", haveMix, mix.lufs, ink);
+    row (card.getY() + 44, "REF", haveRef, haveRef ? ref->analysis.lufs : 0.0, coral);
+
+    const double difference = haveMix && haveRef ? mix.lufs - ref->analysis.lufs : 0.0;
+    write (g, haveMix && haveRef ? (difference > 0.05 ? "+" : "") + juce::String (difference, 1) + " LU" : juce::String ("--"),
+           { card.getX() + 16, card.getY() + 76, 150, 46 }, 32,
+           haveMix && haveRef && std::abs (difference) <= 1.0 ? green : ink, true, juce::Justification::centredLeft);
+
+    // lights up when the incoming mix peaks above -1 dBTP
+    const bool over = mix.valid && mix.truePeakDb > -1.0;
+    const juce::Point<float> lamp ((float) card.getRight() - 42, (float) card.getY() + 92);
+    g.setColour (over ? warn : track);
+    g.fillEllipse (lamp.x - 11, lamp.y - 11, 22, 22);
+    write (g, "PEAK", { (int) lamp.x - 30, (int) lamp.y + 14, 60, 18 }, 13, over ? warn : grey, true);
 }
 
 void MixCheckView::paintSpectrum (juce::Graphics& g)
@@ -356,6 +441,7 @@ void MixCheckView::paintSpectrum (juce::Graphics& g)
     g.fillEllipse (58, 140, 11, 11);
     g.setColour (coral);
     g.fillEllipse (80, 140, 11, 11);
+
 
     const auto curve = [&] (const std::vector<double>& spectrum, double rate, juce::Colour colour)
     {
@@ -385,16 +471,9 @@ void MixCheckView::paintSpectrum (juce::Graphics& g)
     if (ref != nullptr) curve (ref->analysis.spectrum, ref->analysis.sampleRate, coral);
     curve (scope.spectrum, scope.sampleRate, ink);
 
-    // empty states as pictures: add a reference, then press play
+    // empty state as a picture: add a reference first
     if (ref == nullptr)
         drawIcon (g, Icon::open, { 642, 270, 60, 60 }, coral.withAlpha (0.7f));
-    else if (proc.getHeardSeconds() <= 0)
-    {
-        juce::Path play;
-        play.addTriangle (655, 270, 655, 330, 705, 300);
-        g.setColour (grey.withAlpha (0.6f));
-        g.fillPath (play);
-    }
 }
 
 //==============================================================================

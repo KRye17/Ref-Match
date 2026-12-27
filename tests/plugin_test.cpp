@@ -66,12 +66,72 @@ int main (int argc, char** argv)
     };
 
     expect ("reference loaded", p.getReference() != nullptr);
-    stream (8);
-    expect ("MATCH refused after 8 s of mix", ! p.match());
-    stream (4, 8);
-    expect ("MATCH allowed after 10 s", p.match());
-    for (int i = 0; i < 600 && p.isMatching(); ++i) juce::Thread::sleep (100);
-    expect ("match finished", p.hasMatch() && ! p.isMatching());
+
+    struct Transport : juce::AudioPlayHead
+    {
+        bool playing = false;
+        juce::int64 samples = 0;
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo i;
+            i.setIsPlaying (playing);
+            i.setTimeInSamples (samples);
+            return i;
+        }
+    } transport;
+    p.setPlayHead (&transport);
+    const auto block = [&] (int pos)
+    {
+        juce::AudioBuffer<float> b (2, 512);
+        for (int c = 0; c < 2; ++c) b.copyFrom (c, 0, mix, c, pos, 512);
+        juce::MidiBuffer midi;
+        transport.samples = pos;
+        p.processBlock (b, midi);
+        return b;
+    };
+    const auto wait = [] (int ms) { juce::Thread::sleep (ms); };
+    const auto take = [&] (int seconds)
+    {
+        p.toggleRecord();
+        for (int i = 0; i < 100 && p.getRecordState() != MixCheckProcessor::armed; ++i) wait (20);
+        transport.playing = true;
+        stream (seconds);
+        transport.playing = false;
+        block (0);                       // the transport has stopped
+        for (int i = 0; i < 100 && p.getRecordState() != MixCheckProcessor::idle; ++i) wait (20);
+    };
+
+    take (6);
+    expect ("a 6 s recording is refused", p.getTakeSeconds() == 0 && ! p.match());
+    take (12);
+    expect ("recording stops with the transport", p.getRecordState() == MixCheckProcessor::idle && p.getTakeSeconds() > 11);
+    const auto runMatch = [&]
+    {
+        const bool started = p.match();
+        for (int i = 0; i < 600 && p.isMatching(); ++i) wait (100);
+        juce::MemoryBlock m;
+        p.getStateInformation (m);
+        return started ? juce::AudioProcessor::getXmlFromBinary (m.getData(), (int) m.getSize())->getStringAttribute ("correction") : juce::String();
+    };
+    const auto first = runMatch();
+    expect ("match finished", p.hasMatch() && ! p.isMatching() && first.isNotEmpty());
+    stream (3, 8);
+    expect ("MATCH gives the same values again", runMatch() == first);
+
+    // listening to the reference follows the transport
+    p.setValue ("listenRef", 1);
+    transport.playing = false;
+    expect ("reference is silent while stopped", block (48000).getMagnitude (0, 512) == 0.0f);
+    transport.playing = true;
+    expect ("reference plays with the song", block (48000).getMagnitude (0, 512) > 0.001f);
+    expect ("position follows the timeline", std::abs (p.getReferencePosition() - 1.0 / 45.0 * 44100.0 / 44100.0) < 0.002);
+    p.seekReference (0.5);
+    block (48512);
+    block (49024);
+    expect ("click jumps in the reference", std::abs (p.getReferencePosition() - 0.5) < 0.002);
+    p.followTimeline();
+    p.setValue ("listenRef", 0);
+    transport.playing = true;
 
     p.autoDetect();
     expect ("auto-detect set a cut", p.value ("c1r") < -1.0f);
@@ -87,7 +147,7 @@ int main (int argc, char** argv)
     MixCheckProcessor restored;
     restored.setStateInformation (state.getData(), (int) state.getSize());
     bool same = restored.hasMatch();
-    for (const char* id : { "c1f", "c1r", "c3q", "glue", "punch", "width", "bypassStereo", "bypassClean", "tone" })
+    for (const char* id : { "c1f", "c1r", "c3q", "glue", "punch", "width", "monoBass", "bypassStereo", "bypassClean", "tone" })
         same = same && std::abs (restored.value (id) - p.value (id)) < 0.05f * (1.0f + std::abs (p.value (id)) * 0.02f);
     expect ("state round trip", same);
     p.setValue ("bypassStereo", 0);

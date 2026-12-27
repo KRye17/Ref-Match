@@ -54,6 +54,8 @@ public:
     void resized() override;
 private:
     juce::Slider width;
+    IconButton monoBass { Icon::level, th ("รวมเสียงต่ำกว่า 150Hz ให้เป็นโมโน") };
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> monoLink;
 };
 
 class DynamicsOverlay : public ModuleOverlay

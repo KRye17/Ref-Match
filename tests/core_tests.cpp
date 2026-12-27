@@ -116,7 +116,7 @@ int main()
 
     Settings m;
     m.match = calibrate (mixSig.l, mixSig.r, sr, ref);
-    m.tone = 1; m.loudness = 1;
+    m.tone = 1;
     const auto after = settled (run (mixSig, m));
     for (size_t b = 0; b < kBands; ++b)
     {
@@ -124,22 +124,80 @@ int main()
         std::snprintf (label, sizeof label, "match: band %zu within 2 dB", b);
         check (label, relativeBands (after)[b], relativeBands (ref)[b], 2.0);
     }
-    check ("match: loudness within 2 LU", after.lufs, ref.lufs, 2.0);
+    check ("match leaves loudness alone", after.lufs, mix.lufs, 1.0);
     check ("match leaves width alone", after.sideMidDb[1], mix.sideMidDb[1], 1.0);
+
+    // learning from excerpts of a long song: same song, same result, close to the full one
+    const auto longMix = song (sr, 130, 7, 0.2, 0.8, 0.4);
+    const auto wholeMix = analyse (sr, longMix);
+    const auto excerptMatch = [&] (int chunk)
+    {
+        Excerpts e; e.prepare (sr);
+        for (size_t pos = 0; pos < longMix.l.size(); pos += size_t (chunk))
+            e.add (longMix.l.data() + pos, longMix.r.data() + pos, int (std::min (size_t (chunk), longMix.l.size() - pos)));
+        std::vector<float> l, r;
+        e.copy (l, r);
+        check ("excerpts stay under 50 s", double (l.size()) <= sr * 50, 1, 0);
+        return calibrate (l, r, sr, ref, &wholeMix);
+    };
+    const auto one = excerptMatch (512), two = excerptMatch (1999);
+    double apart = 0;
+    for (int i = 0; i < kEqCount; ++i) apart = std::max (apart, std::abs (one.eqDb[size_t (i)] - two.eqDb[size_t (i)]));
+    check ("same song gives the same match", apart, 0.0, 1.0e-9);
 
     // width
     Settings w; w.width = 0;
     check ("width 0 % is mono", settled (run (mixSig, w)).correlation, 1.0, 0.001);
+    w.width = 1.5;
+    check ("width 150 % adds about 3.5 dB of side", settled (run (mixSig, w)).sideMidDb[1] - mix.sideMidDb[1], 3.5, 0.7);
+    auto bassSide = sine (sr, 50, 0.2, 6);
+    const auto other = sine (sr, 50, 0.2, 6, 0.7);
+    bassSide.r = other.r;
+    check ("widening leaves 50 Hz alone", analyse (sr, run (bassSide, w)).sideMidDb[0], analyse (sr, bassSide).sideMidDb[0], 0.5);
+    Settings mb; mb.monoBass = true;
+    check ("mono bass folds 50 Hz", analyse (sr, from (run (bassSide, mb), size_t (sr))).sideMidDb[0] < -30.0, 1, 0);
+    const auto wide = song (sr, 12, 9, 0.6, 0.3, 0.8);
     w.width = 2;
-    check ("width 200 % adds 6 dB of side", settled (run (mixSig, w)).sideMidDb[1] - mix.sideMidDb[1], 6.0, 0.3);
+    check ("phase guard holds correlation", settled (run (wide, w)).correlation >= 0.25, 1, 0);
+    check ("phase guard never narrows", settled (run (wide, w)).correlation <= settled (wide).correlation + 0.02, 1, 0);
 
     // glue and punch
     const auto base = settled (mixSig).crestDb;
-    Settings d; d.frameCrestDb = ref.crestDb; d.glue = 1;
-    const double glued = settled (run (mixSig, d)).crestDb;
-    check ("GLUE lowers crest by 3 dB or more", base - glued >= 3.0, 1, 0);
-    d.punch = 1;
-    check ("PUNCH brings peaks back", settled (run (mixSig, d)).crestDb > glued + 1.0, 1, 0);
+    Settings d; d.glue = 1;
+    Chain meter; meter.prepare (sr); meter.set (d);
+    double most = 0;
+    for (size_t pos = 0; pos + 64 <= mixSig.l.size(); pos += 64)
+    {
+        auto l = mixSig.l, r = mixSig.r;
+        meter.process (l.data() + pos, r.data() + pos, 64);
+        most = std::max (most, meter.gainReductionDb());
+    }
+    std::printf ("      glue 100 %%: max reduction %.2f dB, crest %.2f -> %.2f\n", most, base, settled (run (mixSig, d)).crestDb);
+    check ("GLUE works", most >= 1.5, 1, 0);
+    check ("GLUE never exceeds 6 dB", most <= 6.001, 1, 0);
+    Settings pu; pu.punch = 1;
+    const double punched = settled (run (mixSig, pu)).crestDb;
+    std::printf ("      punch 100 %%: crest %.2f -> %.2f\n", base, punched);
+    check ("PUNCH raises the hits", punched > base + 0.5, 1, 0);
+    check ("PUNCH stays within 6 dB", punched <= base + 6.0, 1, 0);
+
+    // nothing may clip, however hard it is driven
+    auto hot = song (sr, 8, 11, 0.4, 1.0, 0.6);
+    float peak = 0;
+    for (size_t i = 0; i < hot.l.size(); ++i) peak = std::max ({ peak, std::abs (hot.l[i]), std::abs (hot.r[i]) });
+    for (size_t i = 0; i < hot.l.size(); ++i) { hot.l[i] *= 0.95f / peak; hot.r[i] *= 0.95f / peak; }
+    for (double amount : { 0.25, 0.5, 1.0 })
+    {
+        Settings h; h.glue = amount; h.punch = amount; h.width = 1 + amount; h.outputDb = 12 * amount;
+        const auto out = run (hot, h);
+        check ("true peak stays at the ceiling", analyse (sr, out).truePeakDb <= kCeilingDb + 0.1, 1, 0);
+        int flat = 0;
+        for (size_t i = 2; i < out.l.size(); ++i) flat += out.l[i] == out.l[i - 1] && out.l[i] == out.l[i - 2] && std::abs (out.l[i]) > 0.5f;
+        check ("no flat-topped samples", flat, 0, 0);
+    }
+    auto edge = sine (sr, 12000, 1.0, 3, kPi / 4);
+    Settings og; og.outputDb = 0.1;
+    check ("inter-sample peaks are limited", analyse (sr, run (edge, og)).truePeakDb <= kCeilingDb + 0.15, 1, 0);
 
     // dynamic EQ: cuts a ringing tone, leaves it when it is not sticking out
     auto ringing = noise (sr, 6, 5, 0.3);

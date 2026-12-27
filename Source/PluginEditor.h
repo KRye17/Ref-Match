@@ -10,6 +10,8 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseUp (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
     void showModule (int index);                 // -1 = main display, 0 clarity, 1 stereo, 2 dynamics
     void refresh() { timerCallback(); }
 
@@ -17,19 +19,23 @@ private:
     void timerCallback() override;
     void paintSpectrum (juce::Graphics&);
     void paintMatchButton (juce::Graphics&);
+    void paintRecordButton (juce::Graphics&);
+    void paintStrip (juce::Graphics&);
+    void paintMeter (juce::Graphics&);
 
     ui::Look look;
     ui::LogoButton logo;
-    int theme = 1;
+    int theme = 0;
     MixCheckProcessor& proc;
     mc::ScopeData scope;
     std::shared_ptr<const Reference> ref;
     int module = -1;
 
-    ui::IconButton load, savePreset, loadPreset, levelMatch, power, remeasure, loudest, clean;
+    ui::IconButton load, savePreset, loadPreset, levelMatch, power, clean;
     ui::IconButton moduleOn[3];
     juce::TextButton mixButton { "MIX" }, refButton { "REF" };
-    ui::TapKnob tone, loudness;
+    ui::TapKnob tone;
+    mc::AnalysisResult mix;
     juce::Slider outGain;
     std::unique_ptr<ui::ModuleOverlay> overlays[3];
     std::unique_ptr<juce::FileChooser> chooser;

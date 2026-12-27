@@ -18,7 +18,6 @@ void knobStyle (juce::Slider& s)
 {
     s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     s.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-    s.setPopupDisplayEnabled (true, false, nullptr);
 }
 }
 
@@ -231,13 +230,17 @@ StereoOverlay::StereoOverlay (MixCheckProcessor& p) : ModuleOverlay (p, "STEREO 
 {
     knobStyle (width);
     attach (width, "width");
-    width.textFromValueFunction = [] (double v) { return juce::String (juce::roundToInt (v)) + "%"; };
+    width.setTooltip (th ("กว้างขึ้นเฉพาะเสียงเหนือ 150Hz (ดับเบิลคลิก = ค่าเดิม)"));
+    monoBass.setClickingTogglesState (true);
+    addAndMakeVisible (monoBass);
+    monoLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.params, "monoBass", monoBass);
 }
 
 void StereoOverlay::resized()
 {
     ModuleOverlay::resized();
     width.setBounds (1110, 170, 110, 110);
+    monoBass.setBounds (1144, 322, 42, 42);
 }
 
 void StereoOverlay::paint (juce::Graphics& g)
@@ -298,7 +301,9 @@ void StereoOverlay::paint (juce::Graphics& g)
     write (g, (scope.correlation >= 0 ? "+" : "") + juce::String (scope.correlation, 2), { (int) x - 27, 182, 54, 22 }, 14, juce::Colours::white, true);
     write (g, "-1", { 712, 246, 30, 18 }, 13, grey);
     write (g, "+1", { 1038, 246, 30, 18 }, 13, grey);
-    write (g, "Width " + juce::String (juce::roundToInt (width.getValue())) + "%", { 1095, 286, 140, 20 }, 15, ink);
+    const bool guard = proc.isWidthGuarded();
+    write (g, guard ? "PHASE LIMIT" : "WIDTH", { 1095, 286, 140, 20 }, 15, guard ? warn : ink);
+    write (g, "MONO BASS", { 1095, 368, 140, 18 }, 13, grey);
 }
 
 //==============================================================================
@@ -350,7 +355,7 @@ void DynamicsOverlay::paint (juce::Graphics& g)
     g.setColour (pill);
     g.fillRoundedRectangle (meter, 6);
     g.setColour (ink);
-    g.fillRoundedRectangle (meter.reduced (2).withWidth (juce::jlimit (0.0f, 146.0f, proc.getGainReduction() / 12.0f * 146.0f)), 4);
+    g.fillRoundedRectangle (meter.reduced (2).withWidth (juce::jlimit (0.0f, 146.0f, proc.getGainReduction() / 6.0f * 146.0f)), 4);
     write (g, "GR", { 800, 380, 150, 18 }, 14, ink);
 }
 }
