@@ -12,7 +12,7 @@ if "%CMAKE%"=="cmake" goto missing
 "%CMAKE%" --build build --config Release --target MixCheck_VST3 || goto failed
 echo.
 echo DONE. Copy this folder to C:\Program Files\Common Files\VST3
-echo   %cd%\build\MixCheck_artefacts\Release\VST3\REF-MATCH.vst3
+echo   %cd%\build\MixCheck_artefacts\Release\VST3\E-Ruler.vst3
 pause
 exit /b 0
 :missing

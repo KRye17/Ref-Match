@@ -19,6 +19,8 @@ private:
     void paintMatchButton (juce::Graphics&);
 
     ui::Look look;
+    ui::LogoButton logo;
+    int theme = 1;
     MixCheckProcessor& proc;
     mc::ScopeData scope;
     std::shared_ptr<const Reference> ref;

@@ -1,4 +1,4 @@
-name: Build MixCheck (Windows VST3)
+name: Build E-Ruler (Windows VST3)
 on: [push, workflow_dispatch]
 jobs:
   windows:
@@ -10,5 +10,5 @@ jobs:
       - run: ctest --test-dir build -C Release --output-on-failure
       - uses: actions/upload-artifact@v4
         with:
-          name: MixCheck-Windows-VST3
+          name: E-Ruler-Windows-VST3
           path: build/MixCheck_artefacts/Release/VST3

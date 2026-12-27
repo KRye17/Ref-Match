@@ -17,16 +17,24 @@ ui::Look::Look()
    #if JUCE_WINDOWS
     setDefaultSansSerifTypefaceName ("Segoe UI");
    #endif
+    applyColours();
+}
+
+void ui::Look::applyColours()
+{
     setColour (juce::Slider::backgroundColourId, track);
     setColour (juce::Slider::trackColourId, ink);
     setColour (juce::Slider::thumbColourId, ink);
     setColour (juce::TooltipWindow::backgroundColourId, ink);
-    setColour (juce::TooltipWindow::textColourId, juce::Colours::white);
+    setColour (juce::TooltipWindow::textColourId, onInk);
     setColour (juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
     setColour (juce::TextButton::buttonOnColourId, ink);
     setColour (juce::TextButton::textColourOffId, grey);
-    setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+    setColour (juce::TextButton::textColourOnId, onInk);
     setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+    setColour (juce::BubbleComponent::backgroundColourId, card);
+    setColour (juce::BubbleComponent::outlineColourId, border);
+    setColour (juce::Slider::textBoxTextColourId, ink);
 }
 
 void ui::Look::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float, juce::Slider& s)
@@ -63,21 +71,21 @@ void ui::Look::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, 
         }
     }
 
-    const auto face = juce::Rectangle<float> (2 * radius, 2 * radius).withCentre (centre).reduced (big ? stroke + 2 : 3.0f);
+    const auto dial = juce::Rectangle<float> (2 * radius, 2 * radius).withCentre (centre).reduced (big ? stroke + 2 : 3.0f);
     juce::Path disc;
-    disc.addEllipse (face);
+    disc.addEllipse (dial);
     juce::DropShadow (juce::Colour (0x30000000), big ? 10 : 6, { 0, big ? 4 : 2 }).drawForPath (g, disc);
-    g.setGradientFill (juce::ColourGradient (juce::Colours::white, centre.x, face.getY(), juce::Colour (0xffe9ebee), centre.x, face.getBottom(), false));
+    g.setGradientFill (juce::ColourGradient (ui::face, centre.x, dial.getY(), faceLow, centre.x, dial.getBottom(), false));
     g.fillPath (disc);
 
     if (big)
     {
-        if (off) drawIcon (g, Icon::power, face.withSizeKeepingCentre (34, 34), grey);
-        else     write (g, juce::String (juce::roundToInt (s.getValue())) + "%", face.toNearestInt(), 26, ink, true);
+        if (off) drawIcon (g, Icon::power, dial.withSizeKeepingCentre (34, 34), grey);
+        else     write (g, juce::String (juce::roundToInt (s.getValue())) + "%", dial.toNearestInt(), 26, ink, true);
         return;
     }
     g.setColour (ink);
-    g.drawLine ({ centre.getPointOnCircumference (face.getWidth() * 0.15f, angle), centre.getPointOnCircumference (face.getWidth() / 2 - 3, angle) }, 2.4f);
+    g.drawLine ({ centre.getPointOnCircumference (dial.getWidth() * 0.15f, angle), centre.getPointOnCircumference (dial.getWidth() / 2 - 3, angle) }, 2.4f);
 }
 
 //==============================================================================
@@ -93,7 +101,20 @@ MixCheckView::MixCheckView (MixCheckProcessor& p)
       clean (Icon::clean, th ("Clean: ตัดเสียงต่ำกว่า 20Hz และ DC"), true),
       moduleOn { { Icon::power, "Clarity on/off", true }, { Icon::power, "Stereo on/off", true }, { Icon::power, "Dynamics on/off", true } }
 {
+    theme = loadTheme();
+    applyTheme (theme);
+    look.applyColours();
     setLookAndFeel (&look);
+    addAndMakeVisible (logo);
+    logo.onClick = [this]
+    {
+        theme = (theme + 1) % kThemes;
+        saveTheme (theme);
+        applyTheme (theme);
+        look.applyColours();
+        sendLookAndFeelChange();
+        repaint();
+    };
     for (auto* b : { &levelMatch, &power, &loudest, &clean, &moduleOn[0], &moduleOn[1], &moduleOn[2] })
         b->setClickingTogglesState (true);
     for (auto* b : std::initializer_list<juce::Component*> { &load, &savePreset, &loadPreset, &levelMatch, &power, &remeasure, &loudest,
@@ -109,17 +130,17 @@ MixCheckView::MixCheckView (MixCheckProcessor& p)
     savePreset.onClick = [this]
     {
         MixCheckProcessor::presetFolder().createDirectory();
-        chooser = std::make_unique<juce::FileChooser> ("Save Preset", MixCheckProcessor::presetFolder().getChildFile ("My preset.refmatch"), "*.refmatch");
+        chooser = std::make_unique<juce::FileChooser> ("Save Preset", MixCheckProcessor::presetFolder().getChildFile ("My preset.eruler"), "*.eruler");
         chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
                                   | juce::FileBrowserComponent::warnAboutOverwriting,
                               [this] (const juce::FileChooser& fc)
                               {
-                                  if (fc.getResult() != juce::File()) proc.savePreset (fc.getResult().withFileExtension ("refmatch"));
+                                  if (fc.getResult() != juce::File()) proc.savePreset (fc.getResult().withFileExtension ("eruler"));
                               });
     };
     loadPreset.onClick = [this]
     {
-        chooser = std::make_unique<juce::FileChooser> ("Load Preset", MixCheckProcessor::presetFolder(), "*.refmatch");
+        chooser = std::make_unique<juce::FileChooser> ("Load Preset", MixCheckProcessor::presetFolder(), "*.eruler;*.refmatch");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                               [this] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) proc.loadPreset (fc.getResult()); });
     };
@@ -188,6 +209,7 @@ void MixCheckView::showModule (int index)
 
 void MixCheckView::resized()
 {
+    logo.setBounds (28, 24, 44, 44);
     load.setBounds (212, 26, 40, 40);
     savePreset.setBounds (600, 26, 40, 40);
     loadPreset.setBounds (648, 26, 40, 40);
@@ -241,10 +263,15 @@ void MixCheckView::timerCallback()
 void MixCheckView::paint (juce::Graphics& g)
 {
     g.fillAll (bg);
-    write (g, "REF-MATCH", { 28, 26, 172, 40 }, 30, ink, true, juce::Justification::centredLeft);
+    write (g, "-RULER", { 74, 26, 134, 40 }, 30, ink, true, juce::Justification::centredLeft);
+    if (ref != nullptr)
+    {
+        g.setColour (pill);
+        g.fillRoundedRectangle (260, 30, 326, 32, 16);
+    }
     const auto error = proc.getError();
-    write (g, error.isNotEmpty() ? error : ref != nullptr ? ref->name : juce::String(), { 262, 34, 320, 24 }, 14,
-           error.isNotEmpty() ? coral : grey, false, juce::Justification::centredLeft);
+    write (g, error.isNotEmpty() ? error : ref != nullptr ? ref->name : juce::String(), { 272, 34, 304, 24 }, 14,
+           error.isNotEmpty() ? warn : grey, false, juce::Justification::centredLeft);
     g.setColour (pill);
     g.fillRoundedRectangle (1036, 27, 146, 38, 19);
     g.setColour (border);
@@ -286,19 +313,24 @@ void MixCheckView::paintMatchButton (juce::Graphics& g)
     const bool ready = progress >= 1.0 && ref != nullptr && ! proc.isMatching();
     juce::Path shape;
     shape.addRoundedRectangle (r, r.getHeight() / 2);
-    g.setColour (ready ? ink : track);
+    g.setColour (ready ? face : track);
     g.fillPath (shape);
     if (! ready)                  // fills up while the plugin listens for 10 seconds
     {
         juce::Graphics::ScopedSaveState clip (g);
         g.reduceClipRegion (shape);
-        g.setColour (grey);
+        g.setColour (grey.withAlpha (0.45f));
         g.fillRect (r.withWidth (r.getWidth() * (float) progress));
     }
     juce::String label = "MATCH";
     if (proc.isMatching()) label = juce::String::charToString (0x2022) + juce::String::charToString (0x2022) + juce::String::charToString (0x2022);
     else if (progress > 0 && progress < 1) label = juce::String ((int) std::ceil (MixCheckProcessor::secondsNeeded * (1 - progress))) + "s";
-    write (g, label, matchArea, 17, juce::Colours::white, true);
+    if (ready)
+    {
+        g.setColour (coral);
+        g.strokePath (shape, juce::PathStrokeType (2.0f));
+    }
+    write (g, label, matchArea, 17, ink, true);
 }
 
 void MixCheckView::paintSpectrum (juce::Graphics& g)
@@ -310,6 +342,12 @@ void MixCheckView::paintSpectrum (juce::Graphics& g)
     const float dashes[] = { 4, 4 };
     for (int i = 0; i < 4; ++i) g.drawDashedLine ({ left, top + (float) i * 75, right, top + (float) i * 75 }, dashes, 2);
     g.fillRect (left, bottom, right - left, 1.2f);
+    g.setColour (coral.withAlpha (0.55f));
+    for (int i = 0; i <= 200; ++i)
+    {
+        const float x = left + (float) i / 200.0f * (right - left), tick = i % 10 == 0 ? 9.0f : 4.0f;
+        g.fillRect (x, bottom - tick, 1.0f, tick);
+    }
     for (const auto& t : { std::pair<double, const char*> { 100, "100" }, { 1000, "1k" }, { 10000, "10k" } })
         write (g, t.second, { (int) xOf (t.first) - 30, 492, 60, 18 }, 12, grey);
 

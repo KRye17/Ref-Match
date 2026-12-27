@@ -5,8 +5,42 @@ namespace ui
 {
 inline juce::String th (const char* s) { return juce::String::fromUTF8 (s); }
 
-const juce::Colour bg (0xfff1f2f4), card (0xfffafbfc), border (0xffd6d8dc), ink (0xff1b1d22), grey (0xff8a8e97),
-                   coral (0xffee6c57), track (0xffd9dbe0), pill (0xffe4e6ea), green (0xff4a9d72);
+struct Theme
+{
+    juce::uint32 bg, card, border, ink, grey, accent, track, pill, face, faceLow, onInk;
+};
+constexpr int kThemes = 3;
+inline const Theme themes[kThemes] = {
+    // Blueprint and yellow ruler
+    { 0xff142a4a, 0xff1c365c, 0xff35527c, 0xfff4f7fc, 0xff93a8c8, 0xfff5c842, 0xff2c4770, 0xff24406a, 0xff254066, 0xff1a3054, 0xff142a4a },
+    // Clean studio daylight
+    { 0xfff1f2f4, 0xfffafbfc, 0xffd6d8dc, 0xff1b1d22, 0xff8a8e97, 0xffe5604c, 0xffd9dbe0, 0xffe4e6ea, 0xffffffff, 0xffe9ebee, 0xffffffff },
+    // Midnight dark studio
+    { 0xff17181b, 0xff212327, 0xff3a3d43, 0xfff2f3f5, 0xff8b8f98, 0xff2ed3ad, 0xff363940, 0xff2b2e33, 0xff303339, 0xff232529, 0xff17181b },
+};
+
+// the colours in use; applyTheme() swaps them all (message thread only)
+inline juce::Colour bg, card, border, ink, grey, coral, track, pill, face, faceLow, onInk;
+const juce::Colour green (0xff4a9d72), warn (0xffe5604c);
+
+inline void applyTheme (int index)
+{
+    const auto& t = themes[juce::jlimit (0, kThemes - 1, index)];
+    bg = juce::Colour (t.bg); card = juce::Colour (t.card); border = juce::Colour (t.border); ink = juce::Colour (t.ink);
+    grey = juce::Colour (t.grey); coral = juce::Colour (t.accent); track = juce::Colour (t.track); pill = juce::Colour (t.pill);
+    face = juce::Colour (t.face); faceLow = juce::Colour (t.faceLow); onInk = juce::Colour (t.onInk);
+}
+
+/** The chosen theme is a user preference, shared by every project. */
+inline juce::File themeFile()
+{
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("E-Ruler").getChildFile ("theme.txt");
+}
+inline int loadTheme() { return themeFile().existsAsFile() ? juce::jlimit (0, kThemes - 1, themeFile().loadFileAsString().getIntValue()) : 1; }
+inline void saveTheme (int index)
+{
+    if (themeFile().getParentDirectory().createDirectory().wasOk()) themeFile().replaceWithText (juce::String (index));
+}
 
 inline juce::Font font (float h, bool bold = false)
 {
@@ -89,11 +123,11 @@ public:
         juce::Path p;
         p.addEllipse (r);
         juce::DropShadow (juce::Colour (0x18000000), 4, { 0, 2 }).drawForPath (g, p);
-        g.setColour ((filled ? ink : juce::Colours::white).contrasting (down ? 0.12f : over ? 0.06f : 0.0f));
+        g.setColour ((filled ? ink : face).contrasting (down ? 0.12f : over ? 0.06f : 0.0f));
         g.fillPath (p);
         g.setColour (border);
         g.strokePath (p, juce::PathStrokeType (1.0f));
-        drawIcon (g, icon, r.reduced (r.getWidth() * 0.22f), filled ? juce::Colours::white : ink);
+        drawIcon (g, icon, r.reduced (r.getWidth() * 0.22f), filled ? onInk : ink);
     }
 private:
     Icon icon;
@@ -112,9 +146,27 @@ public:
     }
 };
 
+/** The "E" of the logo, drawn as a piece of ruler. Clicking it changes the theme. */
+class LogoButton : public juce::Button
+{
+public:
+    LogoButton() : juce::Button ("theme") { setTooltip (th ("เปลี่ยนสีธีม")); setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    void paintButton (juce::Graphics& g, bool over, bool down) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced (1);
+        g.setColour (coral.contrasting (down ? 0.2f : over ? 0.1f : 0.0f));
+        g.fillRoundedRectangle (r, 7);
+        g.setColour (juce::Colour (0xff17181b).withAlpha (0.55f));
+        for (int i = 0; i < 7; ++i)
+            g.fillRect (r.getX() + 2, r.getY() + 6 + (float) i * 4.6f, i % 3 == 0 ? 8.0f : 5.0f, 1.4f);
+        write (g, "E", getLocalBounds().withTrimmedLeft (8), 30, juce::Colours::white, true);
+    }
+};
+
 struct Look : juce::LookAndFeel_V4
 {
     Look();
+    void applyColours();
     void drawRotarySlider (juce::Graphics&, int, int, int, int, float, float, float, juce::Slider&) override;
 };
 }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(MixCheck VERSION 2.0.0 LANGUAGES C CXX)
+project(MixCheck VERSION 2.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,8 +15,8 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 juce_add_plugin(MixCheck
-  PRODUCT_NAME "REF-MATCH"
-  COMPANY_NAME "MixCheck"
+  PRODUCT_NAME "E-Ruler"
+  COMPANY_NAME "E-Ruler"
   PLUGIN_MANUFACTURER_CODE Mxck
   PLUGIN_CODE Mxc1
   FORMATS VST3 Standalone
@@ -39,5 +39,5 @@ if(MIXCHECK_UI_TEST)
   juce_add_console_app(plugin_test)
   target_sources(plugin_test PRIVATE tests/plugin_test.cpp)
   target_link_libraries(plugin_test PRIVATE MixCheck juce::juce_audio_utils)
-  target_compile_definitions(plugin_test PRIVATE JucePlugin_Name="REF-MATCH")
+  target_compile_definitions(plugin_test PRIVATE JucePlugin_Name="E-Ruler" JUCE_MODAL_LOOPS_PERMITTED=1)
 endif()

@@ -114,5 +114,22 @@ int main (int argc, char** argv)
         juce::FileOutputStream os (png);
         juce::PNGImageFormat().writeImageToStream (image, os);
     }
+    // each theme, switched by clicking the E
+    view->showModule (-1);
+    juce::Button* logo = nullptr;
+    for (auto* child : view->getChildComponent (0)->getChildren())
+        if (auto* b = dynamic_cast<juce::Button*> (child))
+            if (b->getName() == "theme") logo = b;
+    expect ("logo button exists", logo != nullptr);
+    for (int i = 0; i < 3 && logo != nullptr; ++i)
+    {
+        logo->triggerClick();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        const auto image = editor->createComponentSnapshot (editor->getLocalBounds());
+        const auto png = dir.getChildFile ("theme" + juce::String (i) + ".png");
+        png.deleteFile();
+        juce::FileOutputStream os (png);
+        juce::PNGImageFormat().writeImageToStream (image, os);
+    }
     return failures == 0 ? 0 : 1;
 }

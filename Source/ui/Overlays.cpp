@@ -218,7 +218,7 @@ void ClarityOverlay::paint (juce::Graphics& g)
     for (int i = 0; i < mc::kDynBands; ++i)
     {
         const auto at = node (i);
-        g.setColour (juce::Colours::white);
+        g.setColour (face);
         g.fillEllipse (at.x - 8, at.y - 8, 16, 16);
         g.setColour (coral);
         g.drawEllipse (at.x - 8, at.y - 8, 16, 16, 2.4f);
@@ -287,7 +287,7 @@ void StereoOverlay::paint (juce::Graphics& g)
     g.setColour (pill);
     g.fillRoundedRectangle (bar, 10);
     const float x = bar.getX() + 10 + (float) (scope.correlation + 1) / 2 * (bar.getWidth() - 20);
-    const auto colour = scope.correlation >= 0 ? green : coral;
+    const auto colour = scope.correlation >= 0 ? green : warn;
     g.setColour (colour.withAlpha (0.3f));
     g.fillRect (juce::Rectangle<float>::leftTopRightBottom (juce::jmin (x, bar.getCentreX()), bar.getY() + 2,
                                                             juce::jmax (x, bar.getCentreX()), bar.getBottom() - 2));

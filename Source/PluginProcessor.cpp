@@ -384,7 +384,7 @@ static std::vector<double*> fields (mc::Correction& c)
 
 juce::File MixCheckProcessor::presetFolder()
 {
-    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("REF-MATCH Presets");
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("E-Ruler Presets");
 }
 
 bool MixCheckProcessor::savePreset (const juce::File& file)
