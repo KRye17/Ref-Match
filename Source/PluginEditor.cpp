@@ -59,7 +59,13 @@ void MixCheckView::Look::drawRotarySlider (juce::Graphics& g, int x, int y, int 
         g.strokePath (p, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     };
     arc (end, track);
-    if (pos > 0.001f) arc (angle, small ? ink : coral);
+    if (pos > 0.001f) arc (angle, small ? ink : s.getValue() > 100.0 ? coral.darker (0.35f) : coral);
+    if (! small && s.getName() != "clean")     // mark 100 %: exact match
+    {
+        const float mid = (start + end) / 2;
+        g.setColour (ink);
+        g.drawLine ({ centre.getPointOnCircumference (radius - 5, mid), centre.getPointOnCircumference (radius + 5, mid) }, 2.0f);
+    }
 
     const auto face = juce::Rectangle<float> (2 * radius, 2 * radius).withCentre (centre).reduced (stroke + (small ? 0.0f : 2.0f));
     juce::Path disc;
@@ -147,17 +153,40 @@ MixCheckView::MixCheckView (MixCheckProcessor& p) : proc (p)
     remeasure.onClick = [this] { proc.restartMeasurement(); };
     matchButton.onClick = [this]
     {
-        notice = proc.match() ? th ("ตั้งค่าตาม Ref แล้ว กด Play อีกรอบเพื่อดูผล")
-                              : th ("ต้องโหลด Ref และกด Play อย่างน้อย 3 วินาทีก่อน");
-        noticeTicks = 40;
+        say (proc.match() ? th ("คำนวณการปรับตาม Ref (รอสักครู่) แล้วกด Play เพื่อฟังผล")
+                          : th ("ต้องโหลด Ref และกด Play อย่างน้อย 3 วินาทีก่อน"));
         details = -1;
-        repaint();
     };
     mixButton.onClick = [this] { setParam ("listenRef", 0.0f); refresh(); };
     refButton.onClick = [this] { setParam ("listenRef", 1.0f); refresh(); };
     power.setClickingTogglesState (true);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &load, &mixButton, &refButton, &power, &matchButton, &remeasure,
+    savePresetButton.onClick = [this]
+    {
+        MixCheckProcessor::presetFolder().createDirectory();
+        chooser = std::make_unique<juce::FileChooser> ("Save Preset", MixCheckProcessor::presetFolder().getChildFile ("My preset.refmatch"), "*.refmatch");
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  if (fc.getResult() == juce::File()) return;
+                                  const auto file = fc.getResult().withFileExtension ("refmatch");
+                                  say (proc.savePreset (file) ? th ("เซฟพรีเซ็ตแล้ว: ") + file.getFileNameWithoutExtension() : th ("เซฟพรีเซ็ตไม่สำเร็จ"));
+                              });
+    };
+    loadPresetButton.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Load Preset", MixCheckProcessor::presetFolder(), "*.refmatch");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [this] (const juce::FileChooser& fc)
+                              {
+                                  const auto file = fc.getResult();
+                                  if (! file.existsAsFile()) return;
+                                  say (proc.loadPreset (file) ? th ("โหลดพรีเซ็ต: ") + file.getFileNameWithoutExtension() : th ("ไฟล์นี้ไม่ใช่พรีเซ็ต REF-MATCH"));
+                              });
+    };
+
+    for (auto* c : std::initializer_list<juce::Component*> { &savePresetButton, &loadPresetButton, &load, &mixButton, &refButton, &power, &matchButton, &remeasure,
                                                              &levelMatch, &matchOn, &loudest, &outGain })
         addAndMakeVisible (c);
 
@@ -193,6 +222,13 @@ MixCheckView::MixCheckView (MixCheckProcessor& p) : proc (p)
 
 MixCheckView::~MixCheckView() { setLookAndFeel (nullptr); }
 
+void MixCheckView::say (const juce::String& message)
+{
+    notice = message;
+    noticeTicks = 40;
+    repaint();
+}
+
 void MixCheckView::setParam (const char* id, float v)
 {
     auto* p = proc.params.getParameter (id);
@@ -211,6 +247,8 @@ void MixCheckView::resized()
     power.setBounds (1284, 28, 34, 34);
     loudest.setBounds (790, 127, 140, 22);
     matchOn.setBounds (945, 127, 118, 22);
+    savePresetButton.setBounds (520, 122, 124, 34);
+    loadPresetButton.setBounds (648, 122, 124, 34);
     remeasure.setBounds (1068, 122, 112, 34);
     matchButton.setBounds (1188, 122, 108, 34);
     for (int i = 0; i < 6; ++i)
@@ -240,6 +278,8 @@ void MixCheckView::timerCallback()
     mixButton.setToggleState (! listening, juce::dontSendNotification);
     refButton.setToggleState (listening, juce::dontSendNotification);
     knobs[5].setValue (flag ("clean") ? 1 : 0, juce::dontSendNotification);
+    matchButton.setEnabled (! proc.isMatching());
+    matchButton.setAlpha (proc.isMatching() ? 0.5f : 1.0f);
     repaint();
 }
 
@@ -250,7 +290,7 @@ void MixCheckView::paint (juce::Graphics& g)
     write (g, "REF-MATCH", { 28, 26, 165, 40 }, 31, ink, true);
     g.setColour (pill);
     g.fillRoundedRectangle (195, 35, 74, 21, 6);
-    write (g, th ("v1.1 • VST3"), { 195, 35, 74, 21 }, 12, grey, false, juce::Justification::centred);
+    write (g, th ("v1.2 • VST3"), { 195, 35, 74, 21 }, 12, grey, false, juce::Justification::centred);
     const auto status = proc.getStatus();
     write (g, ref != nullptr ? "Reference: " + ref->name : status.isNotEmpty() ? status : th ("ลากไฟล์ Ref มาวางที่นี่"),
            { 451, 34, 320, 22 }, 13, grey);
@@ -325,7 +365,7 @@ void MixCheckView::paint (juce::Graphics& g)
     write (g, message, { 196, 708, 750, 22 }, 14, ink);
     g.setColour (pill);
     g.fillRoundedRectangle (955, 709, 346, 21, 6);
-    write (g, th ("Processing: Minimum Phase  •  CPU: ") + juce::String (proc.getCpuPercent(), 1) + th ("%  •  Latency: 0 spls"),
+    write (g, th ("Processing: Minimum Phase  •  CPU: ") + juce::String (proc.getCpuPercent(), 1) + th ("%  •  Latency: ") + juce::String (proc.getLatencySamples()) + " spls",
            { 960, 709, 336, 21 }, 12, grey, false, juce::Justification::centred);
 }
 

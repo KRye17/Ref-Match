@@ -8,8 +8,8 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     const auto amount = [&] (const char* id, const char* name, float def)
     {
-        layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name,
-                    juce::NormalisableRange<float> (0.0f, 100.0f, 1.0f), def));
+        layout.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 2 }, name,
+                    juce::NormalisableRange<float> (0.0f, 200.0f, 1.0f), def));
     };
     const auto toggle = [&] (const char* id, const char* name, bool def)
     {
@@ -19,7 +19,7 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     amount ("dynamics", "Dynamics match", 100);
     amount ("stereo", "Stereo match", 100);
     amount ("clarity", "Clarity match", 100);
-    amount ("loudness", "Loudness match", 0);
+    amount ("loudness", "Loudness match", 100);
     toggle ("clean", "Clean low end and DC", true);
     toggle ("matchOn", "Match on", false);
     toggle ("listenRef", "Listen to reference", false);
@@ -59,6 +59,7 @@ void MixCheckProcessor::prepareToPlay (double sampleRate, int maxBlock)
         reloadRef = true;          // playback buffer must be resampled
     }
     processor.prepare (sampleRate);
+    setLatencySamples (processor.latency());
     loadMeter.reset (sampleRate, maxBlock);
     outputGain.reset (sampleRate, 0.02);
     refPosition = 0;
@@ -75,9 +76,14 @@ void MixCheckProcessor::Fifo::push (const juce::AudioBuffer<float>& b)
     }
 }
 
-void MixCheckProcessor::Fifo::drain (mc::Analyzer& a)
+void MixCheckProcessor::Fifo::drain (mc::Analyzer& a, Capture* capture)
 {
     const auto scope = index.read (index.getNumReady());
+    if (capture != nullptr)
+    {
+        if (scope.blockSize1 > 0) capture->add (data.getReadPointer (0, scope.startIndex1), data.getReadPointer (1, scope.startIndex1), scope.blockSize1);
+        if (scope.blockSize2 > 0) capture->add (data.getReadPointer (0, scope.startIndex2), data.getReadPointer (1, scope.startIndex2), scope.blockSize2);
+    }
     if (scope.blockSize1 > 0) a.process (data.getReadPointer (0, scope.startIndex1), data.getReadPointer (1, scope.startIndex1), scope.blockSize1);
     if (scope.blockSize2 > 0) a.process (data.getReadPointer (0, scope.startIndex2), data.getReadPointer (1, scope.startIndex2), scope.blockSize2);
 }
@@ -159,6 +165,7 @@ void MixCheckProcessor::run()
             }
             mixAnalyzer.reset();
             outAnalyzer.reset();
+            capture.prepare (analyserRate);
             mixLufsForAudio = -100.0;
             const juce::ScopedLock sl (resultLock);
             mixResult = {};
@@ -172,8 +179,21 @@ void MixCheckProcessor::run()
             outResult = {};
         }
 
-        inFifo.drain (mixAnalyzer);
-        outFifo.drain (outAnalyzer);
+        inFifo.drain (mixAnalyzer, &capture);
+        outFifo.drain (outAnalyzer, nullptr);
+
+        if (matchRequested.exchange (false))
+        {
+            if (const auto ref = getReference())
+            {
+                std::vector<float> l, r;
+                capture.copy (l, r);
+                setCorrection (mc::calibrate (l, r, analyserRate, ref->analysis, value ("clean") > 0.5f));
+                resetOutput = true;                 // "after" must only contain matched audio
+                matching = false;
+            }
+            matching = false;
+        }
 
         if (++ticks >= 10)
         {
@@ -277,10 +297,11 @@ bool MixCheckProcessor::match()
     const auto ref = getReference();
     const auto mix = getMix();
     if (ref == nullptr || ! mix.valid || mix.seconds < 3.0) return false;
-    setCorrection (mc::computeCorrection (mix, ref->analysis));
-    resetOutput = true;                             // "after" must only contain matched audio
+    matching = true;
+    matchRequested = true;
     auto* on = params.getParameter ("matchOn");
     on->setValueNotifyingHost (1.0f);
+    notify();
     return true;
 }
 
@@ -307,12 +328,34 @@ static std::vector<double*> fields (mc::Correction& c)
 {
     std::vector<double*> f;
     for (auto& v : c.eqDb) f.push_back (&v);
-    f.push_back (&c.mudCutDb);
     for (auto& r : c.res) { f.push_back (&r.freq); f.push_back (&r.excessDb); }
-    f.push_back (&c.compThresholdDb); f.push_back (&c.compRatio);
+    f.push_back (&c.dynDb); f.push_back (&c.crestDb);
     for (auto& v : c.sideDb) f.push_back (&v);
-    f.push_back (&c.monoBass); f.push_back (&c.loudnessDb);
+    f.push_back (&c.widen); f.push_back (&c.monoBass); f.push_back (&c.loudnessDb);
     return f;
+}
+
+juce::File MixCheckProcessor::presetFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("REF-MATCH Presets");
+}
+
+bool MixCheckProcessor::savePreset (const juce::File& file)
+{
+    juce::MemoryBlock state;
+    getStateInformation (state);
+    const auto xml = getXmlFromBinary (state.getData(), (int) state.getSize());
+    return xml != nullptr && file.getParentDirectory().createDirectory().wasOk() && xml->writeTo (file);
+}
+
+bool MixCheckProcessor::loadPreset (const juce::File& file)
+{
+    const auto xml = juce::parseXML (file);
+    if (xml == nullptr || ! xml->hasTagName (params.state.getType())) return false;
+    juce::MemoryBlock state;
+    copyXmlToBinary (*xml, state);
+    setStateInformation (state.getData(), (int) state.getSize());
+    return true;
 }
 
 void MixCheckProcessor::getStateInformation (juce::MemoryBlock& dest)

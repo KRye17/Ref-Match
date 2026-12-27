@@ -1,5 +1,6 @@
 #include "../Source/core/Score.h"
 #include <cstdio>
+#include <algorithm>
 #include <random>
 
 using namespace mc;
@@ -31,6 +32,21 @@ static Sig noise (double sr, double secs, unsigned seed, double width)
     {
         a = 0.9 * a + 0.45 * d (rng); b = 0.9 * b + 0.45 * d (rng);
         s.l.push_back (float (a + width * b)); s.r.push_back (float (a - width * b));
+    }
+    return s;
+}
+// drum hits over sustained noise, so that there are transients to work with
+static Sig song (double sr, double secs, unsigned seed, double width, double hits, double bed)
+{
+    auto s = noise (sr, secs, seed, width);
+    std::mt19937 rng (seed + 100);
+    std::normal_distribution<double> d (0, 1);
+    for (size_t i = 0; i < s.l.size(); ++i)
+    {
+        const double t = std::fmod (double (i) / sr, 0.5);
+        const double hit = hits * std::exp (-t / 0.02) * 0.12 * d (rng);
+        s.l[i] = float (bed * s.l[i] + hit);
+        s.r[i] = float (bed * s.r[i] + hit);
     }
     return s;
 }
@@ -69,41 +85,73 @@ int main()
     const auto rr = analyse (sr, res);
     check ("resonance found", rr.resonances.empty() ? 0 : rr.resonances[0].freq, 3000, 10);
 
-    // matching: a dull, narrow, muddy mix against the original material
-    const auto refSig = noise (sr, 10, 1, 0.5);
-    auto mixSig = noise (sr, 10, 2, 0.3);
-    Biquad dull[2], boom[2];
-    for (int c = 0; c < 2; ++c) { dull[c].shelf (sr, 5000, -4, true); boom[c].peak (sr, 120, 0.8, 4); }
+    // matching: a dull, boomy, narrow, quiet and over-dynamic mix against a brighter reference
+    const auto refSig = song (sr, 12, 1, 0.5, 0.35, 0.6);
+    auto mixSig = song (sr, 12, 2, 0.15, 1.0, 0.25);
+    Biquad dull[2], boom[2], mud[2];
+    for (int c = 0; c < 2; ++c) { dull[c].shelf (sr, 4000, -8, true); boom[c].peak (sr, 90, 0.8, 7); mud[c].peak (sr, 350, 2.0, 6); }
     for (size_t i = 0; i < mixSig.l.size(); ++i)
     {
-        mixSig.l[i] = float (boom[0].process (dull[0].process (mixSig.l[i])));
-        mixSig.r[i] = float (boom[1].process (dull[1].process (mixSig.r[i])));
+        mixSig.l[i] = float (mud[0].process (boom[0].process (dull[0].process (mixSig.l[i]))));
+        mixSig.r[i] = float (mud[1].process (boom[1].process (dull[1].process (mixSig.r[i]))));
     }
     const auto ref = analyse (sr, refSig), mix = analyse (sr, mixSig);
-    const auto corr = computeCorrection (mix, ref);
+    const auto corr = calibrate (mixSig.l, mixSig.r, sr, ref, true);
 
-    auto silent = mixSig;
-    MatchProcessor p; p.prepare (sr);
-    p.update (corr, Amounts(), false);
-    p.process (silent.l.data(), silent.r.data(), int (silent.l.size()));
-    check ("inactive chain is bit exact", silent.l == mixSig.l && silent.r == mixSig.r, 1, 0);
+    const auto run = [&] (Amounts a, bool on)
+    {
+        auto out = mixSig;
+        MatchProcessor p; p.prepare (sr);
+        p.update (corr, a, on);
+        p.process (out.l.data(), out.r.data(), int (out.l.size()));
+        out.l.erase (out.l.begin(), out.l.begin() + p.latency());
+        out.r.erase (out.r.begin(), out.r.begin() + p.latency());
+        return out;
+    };
+    const auto off = run (Amounts(), false);
+    check ("inactive chain only delays", std::equal (off.l.begin(), off.l.end(), mixSig.l.begin()), 1, 0);
 
-    auto out = mixSig;
-    p.update (corr, Amounts(), true);
-    p.process (out.l.data(), out.r.data(), int (out.l.size()));
-    const auto after = analyse (sr, out);
-    double before = 0, later = 0;
+    const auto full = run (Amounts(), true);
+    // measured once the automatic level has settled, as when a loop keeps playing
+    auto settled = full;
+    settled.l.erase (settled.l.begin(), settled.l.begin() + long (sr * 3));
+    settled.r.erase (settled.r.begin(), settled.r.begin() + long (sr * 3));
+    const auto after = analyse (sr, settled);
     for (size_t b = 0; b < kBands; ++b)
     {
-        std::printf ("      band %zu: diff before %6.2f after %6.2f\n", b, relativeBands (mix)[b] - relativeBands (ref)[b],
-                     relativeBands (after)[b] - relativeBands (ref)[b]);
-        before = std::max (before, std::abs (relativeBands (mix)[b] - relativeBands (ref)[b]));
-        later = std::max (later, std::abs (relativeBands (after)[b] - relativeBands (ref)[b]));
+        char label[64];
+        std::printf ("      band %zu before %6.2f dB\n", b, relativeBands (mix)[b] - relativeBands (ref)[b]);
+        std::snprintf (label, sizeof label, "100%%: band %zu within 2 dB", b);
+        check (label, relativeBands (after)[b], relativeBands (ref)[b], 2.0);
     }
-    check ("worst band error after match < 1.5 dB", later < 1.5 && later < before, 1, 0);
-    check ("mid stereo width moves to ref", after.sideMidDb[1], ref.sideMidDb[1], 1.5);
-    check ("loudness unchanged at loudness=0", after.lufs, mix.lufs, 1.0);
-    check ("peak under ceiling", after.peakDb <= -1.19, 1, 0);
+    std::printf ("      before: LUFS %.1f crest %.1f width %.1f %.1f %.1f\n", mix.lufs, mix.crestDb, mix.sideMidDb[0], mix.sideMidDb[1], mix.sideMidDb[2]);
+    check ("100%: loudness within 2 LU", after.lufs, ref.lufs, 2.0);
+    check ("100%: crest within 2 dB", after.crestDb, ref.crestDb, 2.0);
+    check ("100%: mid width within 2 dB", after.sideMidDb[1], ref.sideMidDb[1], 2.0);
+    check ("100%: high width within 2 dB", after.sideMidDb[2], ref.sideMidDb[2], 2.0);
+    check ("peak under ceiling", after.peakDb <= -0.99, 1, 0);
+
+    // every knob must change the sound, and keep changing it past 100 %
+    const auto change = [&] (double Amounts::* knob, double value)
+    {
+        Amounts a; a.*knob = value;
+        const auto other = run (a, true);
+        double diff = 0, total = 0;
+        for (size_t i = size_t (sr); i < full.l.size(); ++i)
+        {
+            diff += std::pow (other.l[i] - full.l[i], 2) + std::pow (other.r[i] - full.r[i], 2);
+            total += std::pow (full.l[i], 2) + std::pow (full.r[i], 2);
+        }
+        return 10 * std::log10 (diff / total + 1e-20);
+    };
+    const std::pair<const char*, double Amounts::*> knobs[] = { { "tone", &Amounts::tone }, { "dynamics", &Amounts::dynamics },
+        { "stereo", &Amounts::stereo }, { "clarity", &Amounts::clarity }, { "loudness", &Amounts::loudness } };
+    for (const auto& k : knobs)
+    {
+        std::printf ("      %-9s difference from 100%%: at 0%% %6.1f dB, at 200%% %6.1f dB, at 98%% %6.1f dB\n", k.first,
+                     change (k.second, 0.0), change (k.second, 2.0), change (k.second, 0.98));
+        check (k.first, change (k.second, 0.0) > -30 && change (k.second, 2.0) > -30, 1, 0);
+    }
     check ("identical songs score 100 tonal", computeScores (ref, ref).tonal, 100, 0.001);
     check ("tonal score rises after match", computeScores (after, ref).tonal > computeScores (mix, ref).tonal, 1, 0);
     std::printf ("%d failure(s)\n", failures);

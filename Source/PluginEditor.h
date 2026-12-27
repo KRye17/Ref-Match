@@ -28,6 +28,7 @@ private:
     void paintSpectrum (juce::Graphics&);
     void paintDetails (juce::Graphics&);
     void setParam (const char*, float);
+    void say (const juce::String&);
     bool flag (const char* id) const { return proc.params.getRawParameterValue (id)->load() > 0.5f; }
 
     Look look;
@@ -38,7 +39,8 @@ private:
     int noticeTicks = 0, details = -1;
 
     juce::TextButton load { "Load Reference" }, mixButton { "MIX" }, refButton { "REF" }, power { "power" },
-                     matchButton { "MATCH" }, remeasure { "Re-measure" };
+                     matchButton { "MATCH" }, remeasure { "Re-measure" },
+                     savePresetButton { "Save Preset" }, loadPresetButton { "Load Preset" };
     juce::ToggleButton levelMatch { "Auto Level Match" }, matchOn { "Match on" }, loudest { "Loudest 30 s" };
     juce::Slider knobs[6], outGain;
     std::unique_ptr<juce::FileChooser> chooser;

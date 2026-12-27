@@ -56,8 +56,20 @@ int main (int argc, char** argv)
     };
     stream();
     const bool matched = p.match();
+    for (int i = 0; i < 600 && p.isMatching(); ++i) juce::Thread::sleep (100);
     juce::Thread::sleep (200);
     stream();
+
+    const auto preset = dir.getChildFile ("test.refmatch");
+    preset.deleteFile();
+    p.params.getParameter ("tone")->setValueNotifyingHost (0.75f);      // 150 %
+    const bool saved = p.savePreset (preset);
+    p.params.getParameter ("tone")->setValueNotifyingHost (0.5f);
+    const bool loaded = p.loadPreset (preset);
+    const float tone = p.params.getRawParameterValue ("tone")->load();
+    std::printf ("preset saved=%d loaded=%d tone=%.0f\n", (int) saved, (int) loaded, tone);
+    if (! saved || ! loaded || std::abs (tone - 150.0f) > 1.0f) return 1;
+    p.params.getParameter ("tone")->setValueNotifyingHost (0.5f);
 
     juce::MemoryBlock state;
     p.getStateInformation (state);
