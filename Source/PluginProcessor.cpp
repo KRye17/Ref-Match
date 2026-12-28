@@ -227,7 +227,7 @@ void MixCheckProcessor::finishTake (double sampleRate)
         takeResult = std::move (result);
         error.clear();
     }
-    else setError (th ("อัดสั้นหรือเบาเกินไป ต้องมีเสียงอย่างน้อย 10 วินาที"));
+    else setError (th ("Recording too short or quiet (needs 10 s of audio)"));
     excerpts.prepare (sampleRate);          // frees the memory
     recordState = idle;
 }
@@ -333,7 +333,7 @@ void MixCheckProcessor::loadNow (const juce::File& file)
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
     if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0)
     {
-        setError (th ("อ่านไฟล์ไม่ได้: ") + file.getFileName() + th (" (รองรับ WAV AIFF FLAC MP3 OGG)"));
+        setError (th ("Cannot open: ") + file.getFileName() + th (" (WAV AIFF FLAC MP3 OGG)"));
         return;
     }
     const double rate = reader->sampleRate;
@@ -341,7 +341,7 @@ void MixCheckProcessor::loadNow (const juce::File& file)
     juce::AudioBuffer<float> audio (2, length);
     if (! reader->read (&audio, 0, length, 0, true, true))
     {
-        setError (th ("อ่านไฟล์ไม่สำเร็จ: ") + file.getFileName());
+        setError (th ("Could not read: ") + file.getFileName());
         return;
     }
     if (reader->numChannels == 1) audio.copyFrom (1, 0, audio, 0, 0, length);
@@ -359,7 +359,7 @@ void MixCheckProcessor::loadNow (const juce::File& file)
     ref->shape = mc::shapeOf (audio.getReadPointer (0, start), audio.getReadPointer (1, start), count, rate);
     if (! ref->analysis.valid)
     {
-        setError (th ("ไฟล์สั้นหรือเบาเกินไปจนวัดไม่ได้"));
+        setError (th ("File too short or quiet to measure"));
         return;
     }
 

@@ -22,7 +22,7 @@ void knobStyle (juce::Slider& s)
 }
 
 ModuleOverlay::ModuleOverlay (MixCheckProcessor& p, const juce::String& t, const juce::String& c, const char* bypassId)
-    : proc (p), title (t), chip (c), bypass (Icon::power, th ("เปิด/ปิดโมดูลนี้"), true)
+    : proc (p), title (t), chip (c), bypass (Icon::power, th ("Module on / off"), true)
 {
     bypass.setClickingTogglesState (true);
     addAndMakeVisible (close);
@@ -73,7 +73,7 @@ ClarityOverlay::ClarityOverlay (MixCheckProcessor& p) : ModuleOverlay (p, "CLARI
     {
         sens[i].setSliderStyle (juce::Slider::LinearHorizontal);
         sens[i].setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-        sens[i].setTooltip (th ("ความไวของจุดนี้: ขวา = เริ่มตัดง่ายขึ้น"));
+        sens[i].setTooltip (th ("Sensitivity of this band: right = cuts sooner"));
         attach (sens[i], "c" + juce::String (i + 1) + "s");
     }
     addAndMakeVisible (detect);
@@ -230,7 +230,7 @@ StereoOverlay::StereoOverlay (MixCheckProcessor& p) : ModuleOverlay (p, "STEREO 
 {
     knobStyle (width);
     attach (width, "width");
-    width.setTooltip (th ("กว้างขึ้นเฉพาะเสียงเหนือ 150Hz (ดับเบิลคลิก = ค่าเดิม)"));
+    width.setTooltip (th ("Widens above 150 Hz only (double-click = original)"));
     monoBass.setClickingTogglesState (true);
     addAndMakeVisible (monoBass);
     monoLink = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.params, "monoBass", monoBass);

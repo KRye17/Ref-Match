@@ -2,7 +2,7 @@
 #include "ui/Overlays.h"
 
 /** The whole interface, laid out on a fixed 1344 x 756 canvas and scaled by the editor. */
-class MixCheckView : public juce::Component, private juce::Timer
+class MixCheckView : public juce::Component, public juce::TooltipClient, private juce::Timer
 {
 public:
     explicit MixCheckView (MixCheckProcessor&);
@@ -14,6 +14,7 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void showModule (int index);                 // -1 = main display, 0 clarity, 1 stereo, 2 dynamics
     void refresh() { timerCallback(); }
+    juce::String getTooltip() override;
 
 private:
     void timerCallback() override;

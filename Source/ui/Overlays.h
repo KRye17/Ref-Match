@@ -42,7 +42,7 @@ private:
     juce::Point<float> node (int) const;
     int nodeAt (juce::Point<float>) const;
     juce::Slider sens[mc::kDynBands];
-    IconButton detect { Icon::wand, th ("Auto-Detect: หาจุดขุ่น/บาดหู (ต้องกด Play ก่อน)") };
+    IconButton detect { Icon::wand, th ("Auto-detect muddy and harsh spots (play the song first)") };
     int dragging = -1;
 };
 
@@ -54,7 +54,7 @@ public:
     void resized() override;
 private:
     juce::Slider width;
-    IconButton monoBass { Icon::level, th ("รวมเสียงต่ำกว่า 150Hz ให้เป็นโมโน") };
+    IconButton monoBass { Icon::level, th ("Make everything under 150 Hz mono") };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> monoLink;
 };
 

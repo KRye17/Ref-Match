@@ -9,8 +9,8 @@ const juce::Rectangle<int> graphCard (28, 112, 1288, 408);
 juce::Rectangle<int> knobCard (int i) { return { 28 + i * 284, 536, 268, 196 }; }
 juce::Rectangle<int> moduleTile (int i) { return { 884, 536 + i * 68, 432, 60 }; }
 const juce::Rectangle<int> matchArea (1156, 126, 140, 42);
-const juce::Rectangle<int> recordArea (980, 126, 160, 42);
-const juce::Rectangle<int> stripArea (112, 124, 850, 46);
+const juce::Rectangle<int> recordArea (1096, 124, 46, 46);
+const juce::Rectangle<int> stripArea (112, 124, 892, 46);
 juce::String clockText (double seconds)
 {
     const int s = juce::jmax (0, (int) seconds);
@@ -115,12 +115,12 @@ void ui::Look::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, 
 //==============================================================================
 MixCheckView::MixCheckView (MixCheckProcessor& p)
     : proc (p),
-      load (Icon::open, th ("โหลดเพลง Reference (หรือลากไฟล์มาวาง)")),
-      savePreset (Icon::save, th ("เซฟพรีเซ็ต")),
-      loadPreset (Icon::load, th ("โหลดพรีเซ็ต")),
-      levelMatch (Icon::level, th ("ฟัง Ref ที่ความดังเท่าเพลงคุณ")),
-      power (Icon::power, th ("เปิด/ปิดปลั๊กอิน"), false),
-      clean (Icon::clean, th ("Clean: ตัดเสียงต่ำกว่า 20Hz และ DC"), true),
+      load (Icon::open, th ("Load reference (or drop a file here)")),
+      savePreset (Icon::save, th ("Save preset")),
+      loadPreset (Icon::load, th ("Load preset")),
+      levelMatch (Icon::level, th ("Play the reference at your song's loudness")),
+      power (Icon::power, th ("Plugin on / off"), false),
+      clean (Icon::clean, th ("Clean: remove DC and everything under 20 Hz"), true),
       moduleOn { { Icon::power, "Clarity on/off", true }, { Icon::power, "Stereo on/off", true }, { Icon::power, "Dynamics on/off", true } }
 {
     theme = loadTheme();
@@ -183,7 +183,7 @@ MixCheckView::MixCheckView (MixCheckProcessor& p)
     tone.setName ("main");
     tone.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     tone.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-    tone.setTooltip (th ("ลากเพื่อปรับ (100% = ตาม Ref) คลิกเพื่อเปิด/ปิด"));
+    tone.setTooltip (th ("Drag to adjust (100% = like the reference), click for on / off"));
     addAndMakeVisible (tone);
     sliderLinks.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.params, "tone", tone));
     tone.setDoubleClickReturnValue (false, 0);
@@ -191,7 +191,7 @@ MixCheckView::MixCheckView (MixCheckProcessor& p)
 
     outGain.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     outGain.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-    outGain.setTooltip (th ("ความดังขาออก (ดับเบิลคลิก = กลับ 0)"));
+    outGain.setTooltip (th ("Output level (double-click = 0 dB)"));
     addAndMakeVisible (outGain);
     sliderLinks.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.params, "outGain", outGain));
     outGain.setDoubleClickReturnValue (true, 0.0);
@@ -221,8 +221,8 @@ void MixCheckView::showModule (int index)
 
 void MixCheckView::resized()
 {
-    logo.setBounds (28, 24, 44, 44);
-    load.setBounds (212, 26, 40, 40);
+    logo.setBounds (28, 18, 42, 58);
+    load.setBounds (228, 26, 40, 40);
     savePreset.setBounds (600, 26, 40, 40);
     loadPreset.setBounds (648, 26, 40, 40);
     levelMatch.setBounds (984, 28, 36, 36);
@@ -282,15 +282,15 @@ void MixCheckView::timerCallback()
 void MixCheckView::paint (juce::Graphics& g)
 {
     g.fillAll (bg);
-    write (g, "-RULER", { 74, 22, 134, 36 }, 32, ink, true, juce::Justification::centredLeft);
-    write (g, "By KRye17", { 80, 55, 120, 16 }, 13, grey.withAlpha (0.8f), true, juce::Justification::centredLeft);
+    write (g, "-RULER", { 74, 20, 150, 42 }, 39, ink, true, juce::Justification::centredLeft);
+    write (g, "By KRye17", { 90, 60, 120, 16 }, 13, grey.withAlpha (0.8f), true, juce::Justification::centredLeft);
     if (ref != nullptr)
     {
         g.setColour (pill);
-        g.fillRoundedRectangle (260, 30, 326, 32, 16);
+        g.fillRoundedRectangle (276, 30, 310, 32, 16);
     }
     const auto error = proc.getError();
-    write (g, error.isNotEmpty() ? error : ref != nullptr ? ref->name : juce::String(), { 272, 34, 304, 24 }, 14,
+    write (g, error.isNotEmpty() ? error : ref != nullptr ? ref->name : juce::String(), { 288, 34, 288, 24 }, 14,
            error.isNotEmpty() ? warn : grey, false, juce::Justification::centredLeft);
     g.setColour (pill);
     g.fillRoundedRectangle (1036, 27, 146, 38, 19);
@@ -340,28 +340,36 @@ void MixCheckView::paintMatchButton (juce::Graphics& g)
            ready ? juce::Colour (0xff17181b) : grey, true);
 }
 
+/** A record circle: it blinks while waiting for Play and becomes a stop square while recording. */
 void MixCheckView::paintRecordButton (juce::Graphics& g)
 {
-    const auto r = recordArea.toFloat();
+    const auto r = recordArea.toFloat().reduced (1.5f);
     const auto state = proc.getRecordState();
     const bool running = state == MixCheckProcessor::recording || state == MixCheckProcessor::stopping;
     const bool waiting = state == MixCheckProcessor::armed || state == MixCheckProcessor::preparing;
     g.setColour (face);
-    g.fillRoundedRectangle (r, r.getHeight() / 2);
-    g.setColour (running ? warn : border);
-    g.drawRoundedRectangle (r, r.getHeight() / 2, running ? 2.5f : 1.2f);
+    g.fillEllipse (r);
+    g.setColour (running || waiting ? warn : ink.withAlpha (0.7f));
+    g.drawEllipse (r, 2.5f);
 
-    const juce::Rectangle<float> dot (r.getX() + 16, r.getCentreY() - 8, 16, 16);
-    g.setColour (warn.withAlpha (waiting && juce::Time::getMillisecondCounter() / 500 % 2 == 0 ? 0.35f : 1.0f));
-    if (running) g.fillRoundedRectangle (dot, 3);              // press to stop
-    else         g.fillEllipse (dot);
+    g.setColour (warn.withAlpha (waiting && juce::Time::getMillisecondCounter() / 500 % 2 == 0 ? 0.3f : 1.0f));
+    if (running) g.fillRoundedRectangle (r.withSizeKeepingCentre (16, 16), 3);
+    else         g.fillEllipse (r.withSizeKeepingCentre (24, 24));
 
-    const double take = proc.getTakeSeconds();
-    const juce::String label = running ? clockText (proc.getRecordedSeconds())
-                             : waiting ? th ("กด Play")
-                             : take > 0 ? th ("อัดใหม่ ") + clockText (take)
-                                        : th ("อัดเพลง");
-    write (g, label, recordArea.withTrimmedLeft (38).withTrimmedRight (10), 16, ink, true);
+    if (running)
+        write (g, clockText (proc.getRecordedSeconds()), { 1014, 136, 74, 22 }, 17, ink, true, juce::Justification::centredRight);
+}
+
+juce::String MixCheckView::getTooltip()
+{
+    if (module >= 0) return {};
+    const auto at = getMouseXYRelative();
+    if (recordArea.contains (at))
+        return proc.getRecordState() == MixCheckProcessor::idle ? "Record the song: click, then press Play. Stops with the transport"
+                                                                : "Stop recording";
+    if (ref != nullptr && stripArea.contains (at))
+        return "Click to jump, double-click to follow the timeline";
+    return {};
 }
 
 /** The reference as a small waveform: click to jump, double-click to follow the timeline again. */

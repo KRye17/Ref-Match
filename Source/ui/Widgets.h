@@ -13,7 +13,7 @@ struct Theme
 constexpr int kThemes = 3;
 inline const Theme themes[kThemes] = {
     // Blueprint and yellow ruler
-    { 0xff142a4a, 0xff1c365c, 0xff35527c, 0xfff4f7fc, 0xff93a8c8, 0xfff5c842, 0xff2c4770, 0xff24406a, 0xff254066, 0xff1a3054, 0xff142a4a },
+    { 0xff142a4a, 0xff1c365c, 0xff35527c, 0xfff4f7fc, 0xff93a8c8, 0xfff9ca10, 0xff2c4770, 0xff24406a, 0xff254066, 0xff1a3054, 0xff142a4a },
     // Clean studio daylight
     { 0xfff1f2f4, 0xfffafbfc, 0xffd6d8dc, 0xff1b1d22, 0xff8a8e97, 0xffe5604c, 0xffd9dbe0, 0xffe4e6ea, 0xffffffff, 0xffe9ebee, 0xffffffff },
     // Midnight dark studio
@@ -164,16 +164,32 @@ public:
 class LogoButton : public juce::Button
 {
 public:
-    LogoButton() : juce::Button ("theme") { setTooltip (th ("เปลี่ยนสีธีม")); setMouseCursor (juce::MouseCursor::PointingHandCursor); }
+    LogoButton() : juce::Button ("theme") { setTooltip (th ("Change colour theme")); setMouseCursor (juce::MouseCursor::PointingHandCursor); }
     void paintButton (juce::Graphics& g, bool over, bool down) override
     {
-        const auto r = getLocalBounds().toFloat().reduced (1);
+        // drawn on a 188 x 258 grid
+        const auto toArea = juce::RectanglePlacement (juce::RectanglePlacement::centred)
+                                .getTransformToFit ({ 0, 0, 188, 258 }, getLocalBounds().toFloat());
+        juce::Path body;
+        body.addRoundedRectangle (0.0f, 0.0f, 188.0f, 258.0f, 34.0f);
         g.setColour (coral.contrasting (down ? 0.2f : over ? 0.1f : 0.0f));
-        g.fillRoundedRectangle (r, 7);
-        g.setColour (juce::Colour (0xff17181b).withAlpha (0.55f));
-        for (int i = 0; i < 7; ++i)
-            g.fillRect (r.getX() + 2, r.getY() + 6 + (float) i * 4.6f, i % 3 == 0 ? 8.0f : 5.0f, 1.4f);
-        write (g, "E", getLocalBounds().withTrimmedLeft (8), 30, juce::Colours::white, true);
+        g.fillPath (body, toArea);
+
+        g.setColour (onInk);
+        juce::Path ticks;
+        for (int i = 0; i < 6; ++i)
+            ticks.addRoundedRectangle (-4.0f, 52.0f + (float) i * 29.2f, 37.0f, 9.0f, 4.5f);
+        juce::Graphics::ScopedSaveState state (g);
+        g.reduceClipRegion (body, toArea);
+        g.fillPath (ticks, toArea);
+
+        juce::Path e;
+        e.startNewSubPath (54, 52);
+        for (auto [x, y] : { std::pair<float, float> { 153, 52 }, { 153, 86 }, { 91, 86 }, { 91, 112 }, { 143, 112 }, { 143, 145 },
+                             { 91, 145 }, { 91, 174 }, { 153, 174 }, { 153, 208 }, { 54, 208 } })
+            e.lineTo (x, y);
+        e.closeSubPath();
+        g.fillPath (e.createPathWithRoundedCorners (10.0f), toArea);
     }
 };
 
