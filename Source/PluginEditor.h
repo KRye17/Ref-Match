@@ -23,6 +23,10 @@ private:
     void paintRecordButton (juce::Graphics&);
     void paintStrip (juce::Graphics&);
     void paintMeter (juce::Graphics&);
+    void paintZones (juce::Graphics&);
+    void updateBalance();
+    double balance[mc::kZones] {};
+    bool hasBalance = false;
 
     ui::Look look;
     ui::LogoButton logo;

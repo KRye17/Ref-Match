@@ -2,6 +2,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "core/Chain.h"
 #include "core/Scope.h"
+#include "core/Monitor.h"
 
 struct Reference
 {
@@ -55,6 +56,8 @@ public:
     void followTimeline() { followRequest = true; }
     double getReferencePosition() const { return refProgress; }     // 0..1
     bool isWidthGuarded() const { return widthGuarded; }
+    void setSoloBand (int band) { soloBand = band; }        // -1 = all, for listening only
+    int getSoloBand() const { return soloBand; }
     void autoDetect();                              // sets the three clarity bands from the mix
     static juce::File presetFolder();
     bool savePreset (const juce::File&);
@@ -112,7 +115,9 @@ private:
     std::atomic<bool> resetRequested { true }, correctionDirty { true }, reloadRef { false },
                       matchRequested { false }, matching { false }, matched { false },
                       followRequest { false }, widthGuarded { false };
-    std::atomic<int> recordState { idle };
+    std::atomic<int> recordState { idle }, soloBand { -1 };
+    mc::Monitor monitor;                             // audio thread only
+    double refMix = 0;                               // 0 = your mix, 1 = reference (audio thread)
     std::atomic<double> hostRate { 48000.0 }, mixLufsForAudio { -100.0 }, recordedSeconds { 0.0 }, takeSeconds { 0.0 },
                         seekRequest { -1.0 }, refProgress { 0.0 };
     std::atomic<float> gainReduction { 0.0f }, bandGain[mc::kDynBands] {};

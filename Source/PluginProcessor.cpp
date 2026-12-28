@@ -16,7 +16,7 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
     {
         layout.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, 3 }, name, def));
     };
-    number ("tone", "Tonal match", 0, 200, 1, 100);
+    number ("tone", "Tonal match", 0, 100, 1, 50);
     toggle ("bypassTone", "Bypass Tonal", false);
     toggle ("bypassClean", "Bypass Clean", true);
     toggle ("bypassClarity", "Bypass Clarity", false);
@@ -79,6 +79,8 @@ void MixCheckProcessor::prepareToPlay (double sampleRate, int)
     setLatencySamples (chain.latency());
     std::fill (appliedValues.begin(), appliedValues.end(), -1.0e9f);
     refOffset = freeRun = 0;
+    refMix = 0;
+    monitor.prepare (sampleRate);
 }
 
 mc::Settings MixCheckProcessor::readSettings() const
@@ -153,6 +155,9 @@ void MixCheckProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     outFifo.push (buffer);
 
     playReference (buffer, playing, timeline);
+    // an export must always be the song itself, whatever is being listened to
+    monitor.process (buffer.getWritePointer (0), buffer.getWritePointer (1), buffer.getNumSamples(),
+                     isNonRealtime() || value ("power") < 0.5f ? -1 : soloBand.load());
     freeRun += buffer.getNumSamples();
 }
 
@@ -188,9 +193,10 @@ void MixCheckProcessor::playReference (juce::AudioBuffer<float>& buffer, bool pl
     }
     refProgress = juce::jlimit (0.0, 1.0, (double) position / (double) length);
 
-    if (value ("power") < 0.5f || value ("listenRef") < 0.5f) return;
-    buffer.clear();
-    if (! playing) return;
+    const bool listening = value ("power") > 0.5f && value ("listenRef") > 0.5f && ! isNonRealtime();
+    if (isNonRealtime()) refMix = 0;
+    const double target = listening ? 1.0 : 0.0;
+    if (target <= 0 && refMix <= 0) return;
 
     float gain = 1.0f;
     const double mixLufs = mixLufsForAudio.load();
@@ -199,12 +205,17 @@ void MixCheckProcessor::playReference (juce::AudioBuffer<float>& buffer, bool pl
         const double headroom = juce::jmax (0.0, -1.0 - reference->analysis.truePeakDb);
         gain = juce::Decibels::decibelsToGain ((float) juce::jlimit (-24.0, headroom, mixLufs - reference->analysis.lufs));
     }
+    const double step = 1.0 / juce::jmax (1.0, getSampleRate() * 0.012);     // 12 ms crossfade, no gap
     for (int i = 0; i < buffer.getNumSamples(); ++i)
     {
+        refMix += juce::jlimit (-step, step, target - refMix);
         const auto at = position + i;
-        if (at < 0 || at >= length) continue;
+        const bool there = playing && at >= 0 && at < length;
         for (int c = 0; c < 2; ++c)
-            buffer.setSample (c, i, gain * reference->playback.getSample (c, (int) at));
+        {
+            const float ref = there ? gain * reference->playback.getSample (c, (int) at) : 0.0f;
+            buffer.setSample (c, i, (float) (buffer.getSample (c, i) * (1.0 - refMix) + ref * refMix));
+        }
     }
 }
 
@@ -295,7 +306,9 @@ void MixCheckProcessor::run()
             {
                 mc::AnalysisResult whole;
                 { const juce::ScopedLock sl (resultLock); whole = takeResult; }
-                setCorrection (mc::calibrate (takeLeft, takeRight, whole.sampleRate, ref->analysis, &whole));
+                const auto found = mc::calibrate (takeLeft, takeRight, whole.sampleRate, ref->analysis, &whole);
+                setCorrection (found);
+                setValue ("tone", (float) mc::suggestedAmount (found));
                 matched = true;
             }
             matching = false;

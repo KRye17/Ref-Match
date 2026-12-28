@@ -1,5 +1,6 @@
 #include "../Source/core/Chain.h"
 #include "../Source/core/Scope.h"
+#include "../Source/core/Monitor.h"
 #include <cstdio>
 #include <algorithm>
 #include <random>
@@ -220,6 +221,20 @@ int main()
     check ("angle: mono is the middle", angleBin (0.5, 0.5), 30, 0);
     check ("angle: left is left of middle", angleBin (0.5, 0.0), 15, 0);
     check ("angle: right is right of middle", angleBin (0.0, 0.5), 45, 0);
+    // listening to one band
+    const auto soloLevel = [&] (double f, int band)
+    {
+        auto s = sine (sr, f, 0.5, 2);
+        Monitor mon; mon.prepare (sr);
+        mon.process (s.l.data(), s.r.data(), int (s.l.size()), band);
+        return analyse (sr, from (s, size_t (sr))).rmsDb + 9.03;
+    };
+    check ("solo low keeps 60 Hz", soloLevel (60, 0), 0.0, 0.3);
+    check ("solo low removes 3 kHz", soloLevel (3000, 0) < -30, 1, 0);
+    check ("solo mid keeps 1 kHz", soloLevel (1000, 1), 0.0, 0.5);
+    check ("solo high keeps 10 kHz", soloLevel (10000, 2), 0.0, 0.5);
+    check ("solo high removes 200 Hz", soloLevel (200, 2) < -40, 1, 0);
+    check ("no solo is untouched", soloLevel (777, -1), 0.0, 0.01);
     std::printf ("%d failure(s)\n", failures);
     return failures ? 1 : 0;
 }

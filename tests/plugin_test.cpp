@@ -115,12 +115,16 @@ int main (int argc, char** argv)
     };
     const auto first = runMatch();
     expect ("match finished", p.hasMatch() && ! p.isMatching() && first.isNotEmpty());
+    std::printf ("      TONAL after MATCH: %.0f %%\n", p.value ("tone"));
+    expect ("MATCH picks an amount between 50 and 90", p.value ("tone") >= 50 && p.value ("tone") <= 90);
     stream (3, 8);
     expect ("MATCH gives the same values again", runMatch() == first);
 
     // listening to the reference follows the transport
     p.setValue ("listenRef", 1);
     transport.playing = false;
+    block (47488);                      // the crossfade from the mix
+    block (47488);
     expect ("reference is silent while stopped", block (48000).getMagnitude (0, 512) == 0.0f);
     transport.playing = true;
     expect ("reference plays with the song", block (48000).getMagnitude (0, 512) > 0.001f);
@@ -130,6 +134,23 @@ int main (int argc, char** argv)
     block (49024);
     expect ("click jumps in the reference", std::abs (p.getReferencePosition() - 0.5) < 0.002);
     p.followTimeline();
+    p.setValue ("listenRef", 1);
+    block (48000);
+    const float heardRef = block (48000).getRMSLevel (0, 0, 512);
+    p.setSoloBand (2);
+    block (48000);
+    expect ("solo high removes most of the energy", block (48000).getRMSLevel (0, 0, 512) < heardRef * 0.6f);
+    p.setNonRealtime (true);
+    p.setSoloBand (-1);
+    p.setValue ("listenRef", 0);
+    block (48000);
+    const auto plain = block (48000).getRMSLevel (0, 0, 512);
+    p.setSoloBand (2);
+    p.setValue ("listenRef", 1);
+    block (48000);
+    expect ("export ignores solo and REF", std::abs (block (48000).getRMSLevel (0, 0, 512) - plain) < plain * 0.1f);
+    p.setSoloBand (-1);
+    p.setNonRealtime (false);
     p.setValue ("listenRef", 0);
     transport.playing = true;
 
@@ -181,7 +202,7 @@ int main (int argc, char** argv)
         if (auto* b = dynamic_cast<juce::Button*> (child))
             if (b->getName() == "theme") logo = b;
     expect ("logo button exists", logo != nullptr);
-    for (int i = 0; i < 3 && logo != nullptr; ++i)
+    for (int i = 0; i < 4 && logo != nullptr; ++i)
     {
         logo->triggerClick();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (300);

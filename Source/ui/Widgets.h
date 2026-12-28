@@ -10,7 +10,7 @@ struct Theme
 {
     juce::uint32 bg, card, border, ink, grey, accent, track, pill, face, faceLow, onInk;
 };
-constexpr int kThemes = 3;
+constexpr int kThemes = 4;
 inline const Theme themes[kThemes] = {
     // Blueprint and yellow ruler
     { 0xff142a4a, 0xff1c365c, 0xff35527c, 0xfff4f7fc, 0xff93a8c8, 0xfff9ca10, 0xff2c4770, 0xff24406a, 0xff254066, 0xff1a3054, 0xff142a4a },
@@ -18,6 +18,8 @@ inline const Theme themes[kThemes] = {
     { 0xfff1f2f4, 0xfffafbfc, 0xffd6d8dc, 0xff1b1d22, 0xff8a8e97, 0xffe5604c, 0xffd9dbe0, 0xffe4e6ea, 0xffffffff, 0xffe9ebee, 0xffffffff },
     // Midnight dark studio
     { 0xff17181b, 0xff212327, 0xff3a3d43, 0xfff2f3f5, 0xff8b8f98, 0xff2ed3ad, 0xff363940, 0xff2b2e33, 0xff303339, 0xff232529, 0xff17181b },
+    // Sakura: cream, pink and butter yellow
+    { 0xfffcefd9, 0xfffdf4e2, 0xfff3c878, 0xff4a3036, 0xff8f7073, 0xffe5638a, 0xfffbe5b4, 0xfffbdfe0, 0xfffde6e4, 0xfffbd7da, 0xfffdf2df },
 };
 
 // the colours in use; applyTheme() swaps them all (message thread only)

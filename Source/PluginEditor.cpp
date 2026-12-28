@@ -11,6 +11,15 @@ juce::Rectangle<int> moduleTile (int i) { return { 884, 536 + i * 68, 432, 60 };
 const juce::Rectangle<int> matchArea (1156, 126, 140, 42);
 const juce::Rectangle<int> recordArea (1096, 124, 46, 46);
 const juce::Rectangle<int> stripArea (112, 124, 892, 46);
+constexpr float plotLeft = 56, plotRight = 1288, plotTop = 186, plotBottom = 484;
+constexpr double plotLow = 25.0, plotHigh = 19000.0;
+float plotX (double f) { return plotLeft + (float) (std::log (f / plotLow) / std::log (plotHigh / plotLow)) * (plotRight - plotLeft); }
+juce::Rectangle<float> zoneArea (int i)
+{
+    const float a = i == 0 ? plotLeft : plotX (mc::kZoneEdges[i]);
+    const float b = i == mc::kZones - 1 ? plotRight : plotX (mc::kZoneEdges[i + 1]);
+    return { a, 176.0f, b - a, plotBottom - 176.0f };
+}
 juce::String clockText (double seconds)
 {
     const int s = juce::jmax (0, (int) seconds);
@@ -81,9 +90,7 @@ void ui::Look::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, 
             g.strokePath (p, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         };
         arc (end, track);
-        if (! off && pos > 0.001f) arc (angle, s.getValue() > 100.0 ? coral.darker (0.35f) : coral);
-        g.setColour (ink);             // 100 % = exactly the reference
-        g.drawLine ({ centre.getPointOnCircumference (radius - 6, (start + end) / 2), centre.getPointOnCircumference (radius + 6, (start + end) / 2) }, 2.0f);
+        if (! off && pos > 0.001f) arc (angle, coral);
     }
     else if (! tiny)
     {
@@ -183,7 +190,7 @@ MixCheckView::MixCheckView (MixCheckProcessor& p)
     tone.setName ("main");
     tone.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     tone.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-    tone.setTooltip (th ("Drag to adjust (100% = like the reference), click for on / off"));
+    tone.setTooltip (th ("How much of the match to use (100% = like the reference), click for on / off"));
     addAndMakeVisible (tone);
     sliderLinks.push_back (std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.params, "tone", tone));
     tone.setDoubleClickReturnValue (false, 0);
@@ -210,11 +217,16 @@ MixCheckView::MixCheckView (MixCheckProcessor& p)
     startTimerHz (25);
 }
 
-MixCheckView::~MixCheckView() { setLookAndFeel (nullptr); }
+MixCheckView::~MixCheckView()
+{
+    proc.setSoloBand (-1);              // never leave a band soloed with no way to see it
+    setLookAndFeel (nullptr);
+}
 
 void MixCheckView::showModule (int index)
 {
     module = index;
+    if (index >= 0) proc.setSoloBand (-1);
     for (int i = 0; i < 3; ++i) overlays[i]->setVisible (i == index);
     refresh();
 }
@@ -250,6 +262,12 @@ void MixCheckView::mouseUp (const juce::MouseEvent& e)
     if (module >= 0) return;
     if (matchArea.contains (at) && proc.match()) repaint();
     if (recordArea.contains (at)) { proc.toggleRecord(); repaint(); }
+    for (int i = 0; i < mc::kZones; ++i)
+        if (zoneArea (i).contains (e.position) && zoneArea (i).contains (e.mouseDownPosition))
+        {
+            proc.setSoloBand (proc.getSoloBand() == i ? -1 : i);
+            repaint();
+        }
 }
 
 void MixCheckView::mouseDown (const juce::MouseEvent& e)
@@ -275,6 +293,7 @@ void MixCheckView::timerCallback()
     tone.setAlpha (proc.hasMatch() ? 1.0f : 0.5f);        // nothing to apply before MATCH
     tone.repaint();
     mix = proc.getMix();
+    updateBalance();
     if (module >= 0) overlays[module]->update (scope, ref);
     repaint();
 }
@@ -301,6 +320,7 @@ void MixCheckView::paint (juce::Graphics& g)
     {
         drawCard (g, graphCard.toFloat(), 14);
         paintSpectrum (g);
+        paintZones (g);
         paintMatchButton (g);
         paintRecordButton (g);
         paintStrip (g);
@@ -369,6 +389,10 @@ juce::String MixCheckView::getTooltip()
                                                                 : "Stop recording";
     if (ref != nullptr && stripArea.contains (at))
         return "Click to jump, double-click to follow the timeline";
+    for (int i = 0; i < mc::kZones; ++i)
+        if (zoneArea (i).contains (at.toFloat()))
+            return proc.getSoloBand() == i ? "Click to hear everything again"
+                                           : "Click to hear only this band (MIX and REF). Ruler: your mix against the reference";
     return {};
 }
 
@@ -426,14 +450,89 @@ void MixCheckView::paintMeter (juce::Graphics& g)
     write (g, "PEAK", { (int) lamp.x - 30, (int) lamp.y + 14, 60, 18 }, 13, over ? warn : grey, true);
 }
 
+/** Energy of low, mid and high in your mix minus the same in the reference, each against its
+    own total, so loudness does not matter. */
+void MixCheckView::updateBalance()
+{
+    hasBalance = false;
+    if (ref == nullptr || scope.spectrum.empty()) return;
+    const double mine = mc::bandPower (scope.spectrum, scope.sampleRate, 20, 20000);
+    const double theirs = mc::bandPower (ref->analysis.spectrum, ref->analysis.sampleRate, 20, 20000);
+    if (mine <= 1.0e-12 || theirs <= 1.0e-12) return;
+    for (int i = 0; i < mc::kZones; ++i)
+    {
+        const double now = mc::powerToDb (mc::bandPower (scope.spectrum, scope.sampleRate, mc::kZoneEdges[i], mc::kZoneEdges[i + 1]) / mine)
+                         - mc::powerToDb (mc::bandPower (ref->analysis.spectrum, ref->analysis.sampleRate, mc::kZoneEdges[i], mc::kZoneEdges[i + 1]) / theirs);
+        balance[i] += 0.15 * (juce::jlimit (-30.0, 30.0, now) - balance[i]);      // steady enough to read
+    }
+    hasBalance = true;
+}
+
+/** Three little rulers over the graph. The pointer shows too much (+) or too little (-). */
+void MixCheckView::paintZones (juce::Graphics& g)
+{
+    const char* names[mc::kZones] = { "LOW", "MID", "HIGH" };
+    const int solo = proc.getSoloBand();
+    const float dashes[] = { 3, 5 };
+    for (int i = 0; i < mc::kZones; ++i)
+    {
+        const auto zone = zoneArea (i);
+        if (solo == i)
+        {
+            g.setColour (coral.withAlpha (0.12f));
+            g.fillRoundedRectangle (zone.reduced (2, 0), 8);
+            g.setColour (coral);
+            g.drawRoundedRectangle (zone.reduced (2, 0), 8, 1.6f);
+        }
+        else if (solo >= 0)
+        {
+            g.setColour (card.withAlpha (0.6f));
+            g.fillRect (zone);
+        }
+        if (i > 0)
+        {
+            g.setColour (grey.withAlpha (0.5f));
+            g.drawDashedLine ({ zone.getX(), zone.getY(), zone.getX(), zone.getBottom() }, dashes, 2);
+        }
+
+        const float cx = zone.getCentreX(), half = 100.0f, y = 214.0f;
+        const double d = hasBalance ? balance[i] : 0.0;
+        const auto colour = ! hasBalance ? grey : std::abs (d) <= 1.5 ? green : coral;
+        write (g, juce::String (names[i]) + (solo == i ? "  SOLO" : ""), { (int) (cx - half), 180, 110, 18 }, 14,
+               solo == i ? coral : grey, true, juce::Justification::centredLeft);
+        write (g, hasBalance ? (d > 0.05 ? "+" : "") + juce::String (d, 1) + " dB" : juce::String ("--"),
+               { (int) (cx - 10), 178, 110, 22 }, 18, hasBalance ? (std::abs (d) <= 1.5 ? green : ink) : grey, true,
+               juce::Justification::centredRight);
+
+        g.setColour (grey.withAlpha (0.8f));
+        g.fillRect (cx - half, y, 2 * half, 1.2f);
+        for (int db = -12; db <= 12; ++db)
+        {
+            const float x = cx + half * (float) db / 12.0f, tick = db % 6 == 0 ? 9.0f : db % 3 == 0 ? 6.0f : 3.5f;
+            g.fillRect (x, y - tick, 1.0f, tick);
+        }
+        for (int db : { -12, -6, 0, 6, 12 })
+            write (g, (db > 0 ? "+" : "") + juce::String (db), { (int) (cx + half * (float) db / 12.0f) - 16, 216, 32, 14 }, 11, grey);
+        if (hasBalance)
+        {
+            const float x = cx + half * (float) juce::jlimit (-12.0, 12.0, d) / 12.0f;
+            juce::Path pointer;
+            pointer.addTriangle (x - 6, y - 15, x + 6, y - 15, x, y - 3);
+            g.setColour (colour);
+            g.fillPath (pointer);
+        }
+    }
+}
+
 void MixCheckView::paintSpectrum (juce::Graphics& g)
 {
-    const float left = 56, right = 1288, top = 186, bottom = 484;
-    const double lo = 25.0, hi = 19000.0;
+    // the curves start below the rulers
+    const float left = plotLeft, right = plotRight, top = 236, bottom = plotBottom;
+    const double lo = plotLow, hi = plotHigh;
     const auto xOf = [&] (double f) { return left + (float) (std::log (f / lo) / std::log (hi / lo)) * (right - left); };
     g.setColour (border);
     const float dashes[] = { 4, 4 };
-    for (int i = 0; i < 4; ++i) g.drawDashedLine ({ left, top + (float) i * 75, right, top + (float) i * 75 }, dashes, 2);
+    for (int i = 0; i < 4; ++i) g.drawDashedLine ({ left, top + (float) i * 62, right, top + (float) i * 62 }, dashes, 2);
     g.fillRect (left, bottom, right - left, 1.2f);
     g.setColour (coral.withAlpha (0.55f));
     for (int i = 0; i <= 200; ++i)

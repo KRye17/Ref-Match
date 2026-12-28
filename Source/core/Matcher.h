@@ -71,4 +71,14 @@ inline Correction computeCorrection (const AnalysisResult& mix, const AnalysisRe
     c.loudnessDb = clampd (ref.lufs - mix.lufs, -24.0, 24.0);
     return c;
 }
+
+/** How much of the match to apply, in percent. A small correction can be taken almost whole;
+    the bigger it is, the more of the song's own sound is worth keeping. */
+inline double suggestedAmount (const Correction& c)
+{
+    double sum = 0;
+    for (double d : c.eqDb) sum += d * d;
+    const double typical = std::sqrt (sum / kEqCount);
+    return std::round (std::max (50.0, std::min (90.0, 90.0 - (typical - 2.0) * 8.0)));
+}
 }
